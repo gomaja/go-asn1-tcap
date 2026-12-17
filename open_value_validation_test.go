@@ -3,8 +3,10 @@ package tcap_test
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
+	tcapruntime "github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/ber"
 
 	tcap "github.com/gomaja/go-asn1-tcap"
@@ -168,14 +170,31 @@ func TestOpenValueEncodingValidation(t *testing.T) {
 		{"UTF8String ESC N", "0c021b4e", ber.ErrInvalidValue},
 		{"IA5String ESC N", "16021b4e", ber.ErrInvalidValue},
 		{"constructed IA5String with ESC N split across segments", "360604011b04014e", ber.ErrInvalidValue},
-		// X.680 clause 46.3 a) 2) takes the time of day of a GeneralizedTime
-		// from ISO 8601, and the leap second is one of the ISO 8601 terms
-		// X.680 uses (clause 3.7 h), so second 60 is accepted in each form
-		// of clause 46.3. UTCTime's seconds still end at 59 (clause 47.3
-		// b) 2).
+		// X.680 (02/2021) clause 46.3 a) 2) takes the time of day from
+		// ISO 8601, and the leap second is one of the ISO 8601 terms
+		// X.680 uses (clause 3.7 h). With Z or a time differential, the
+		// containing minute must be 23:59 UTC on the last day of a UTC
+		// month (ITU-R TF.460-6 Annex 1 clauses 2.1 and 2.2); without
+		// Z or a differential, UTC placement is not checked. UTCTime's
+		// seconds still end at 59 (clause 47.3 b) 2).
 		{"GeneralizedTime leap second", "180f32303136313233313233353936305a", nil},
 		{"GeneralizedTime local leap second with a fraction", "181032303136313233313233353936302e35", nil},
 		{"GeneralizedTime leap second with a time difference", "181332303137303130313030353936302b30313030", nil},
+		{"GeneralizedTime leap second with hours-only time difference", "181132303137303130313030353936302b3031", nil},
+		{"GeneralizedTime leap second with half-hour time difference", "181332303137303130313035323936302b30353330", nil},
+		{"GeneralizedTime leap second with negative time difference", "181332303136313233313138353936302d30353030", nil},
+		{"GeneralizedTime leap second with decimal comma", "181132303136313233313233353936302c355a", nil},
+		{"GeneralizedTime leap-year February leap second", "180f32303234303232393233353936305a", nil},
+		{"GeneralizedTime common-year February leap second", "180f31393030303232383233353936305a", nil},
+		{"GeneralizedTime century leap-year February leap second", "180f32303030303232393233353936305a", nil},
+		{"GeneralizedTime local mid-month leap second", "180e3230323530313135313230303630", nil},
+		{"constructed GeneralizedTime leap second split across segments", "3813040c323031363132333132333539040336305a", nil},
+		{"GeneralizedTime mid-month UTC leap second", "180f32303235303131353132303036305a", ber.ErrInvalidValue},
+		{"GeneralizedTime non-month-end 23:59 UTC leap second", "180f32303235303131353233353936305a", ber.ErrInvalidValue},
+		{"GeneralizedTime month-end non-23:59 UTC leap second", "180f32303136313233313233353836305a", ber.ErrInvalidValue},
+		{"GeneralizedTime leap-year 28 February UTC leap second", "180f32303234303232383233353936305a", ber.ErrInvalidValue},
+		{"GeneralizedTime leap second with wrong-sign time difference", "181332303137303130313030353936302d30313030", ber.ErrInvalidValue},
+		{"constructed GeneralizedTime mid-month UTC leap second split across segments", "3813040c323032353031313531323030040336305a", ber.ErrInvalidValue},
 		{"GeneralizedTime second 61", "180f32303136313233313233353936315a", ber.ErrInvalidValue},
 		// X.680 clauses 41.6, 41.15 and 41.16 admit only the characters of
 		// ISO/IEC 10646. Its 2003 edition, which X.680 clause 2 cites,
@@ -194,6 +213,8 @@ func TestOpenValueEncodingValidation(t *testing.T) {
 		{"UTF8String U+1FFFF", "0c04f09fbfbf", ber.ErrInvalidValue},
 		{"constructed UTF8String with U+FDD0 split across segments", "2c070402efb7040190", ber.ErrInvalidValue},
 	} {
+		wantTimeSyntax := tc.is != nil && (strings.HasPrefix(tc.value, "17") || strings.HasPrefix(tc.value, "18") ||
+			strings.HasPrefix(tc.value, "37") || strings.HasPrefix(tc.value, "38"))
 		for _, kind := range []string{"Invoke", "ReturnError", "Result", "ResultNotLast", "UserInformation", "Opaque"} {
 			t.Run(tc.name+"/"+kind, func(t *testing.T) {
 				message, input := openValueMessage(kind, tc.value)
@@ -202,8 +223,8 @@ func TestOpenValueEncodingValidation(t *testing.T) {
 					if err != nil || !bytes.Equal(out, hx(input)) {
 						t.Fatalf("Marshal = %x, %v; want %s", out, err, input)
 					}
-				} else if out != nil || !errors.Is(err, tc.is) {
-					t.Fatalf("Marshal = %x, %v; want %v", out, err, tc.is)
+				} else if out != nil || !errors.Is(err, tc.is) || (wantTimeSyntax && !errors.Is(err, tcapruntime.ErrTimeSyntax)) {
+					t.Fatalf("Marshal = %x, %v; want %v (ErrTimeSyntax=%t)", out, err, tc.is, wantTimeSyntax)
 				}
 				for _, tolerant := range []bool{false, true} {
 					var opts []tcap.ParseOption
@@ -222,8 +243,8 @@ func TestOpenValueEncodingValidation(t *testing.T) {
 						}
 					} else {
 						var pe *tcap.ParseError
-						if got != nil || !errors.Is(err, tc.is) || !errors.As(err, &pe) {
-							t.Fatalf("Parse tolerant=%t = %v, %v; want %v", tolerant, got, err, tc.is)
+						if got != nil || !errors.Is(err, tc.is) || (wantTimeSyntax && !errors.Is(err, tcapruntime.ErrTimeSyntax)) || !errors.As(err, &pe) {
+							t.Fatalf("Parse tolerant=%t = %v, %v; want %v (ErrTimeSyntax=%t)", tolerant, got, err, tc.is, wantTimeSyntax)
 						}
 						portion := tcap.PortionComponent
 						if kind == "UserInformation" || kind == "Opaque" {
@@ -231,6 +252,9 @@ func TestOpenValueEncodingValidation(t *testing.T) {
 						}
 						if pe.Portion != portion {
 							t.Fatalf("Portion tolerant=%t = %s; want %s", tolerant, pe.Portion, portion)
+						}
+						if _, ok := pe.PAbortCause(); ok {
+							t.Fatalf("PAbortCause tolerant=%t ok = true for %s failure; want false", tolerant, portion)
 						}
 					}
 					if len(log.Snapshot()) != 0 {
