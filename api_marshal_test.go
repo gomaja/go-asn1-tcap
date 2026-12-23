@@ -105,6 +105,7 @@ var fieldSentinels = []error{
 	tcap.ErrDialogueNoAlternative, tcap.ErrDialogueMultipleAlternatives,
 	tcap.ErrUnexpectedDialoguePDU, tcap.ErrUnexpectedDialogueResult, tcap.ErrUnexpectedUserInformation,
 	tcap.ErrUnsupportedProtocolVersion, tcap.ErrAbortMultipleReasons,
+	tcap.ErrUnexpectedDialogueDiagnostic, tcap.ErrInvalidAbortSource, tcap.ErrUnexpectedDialogueDescriptor,
 	tcap.ErrExternalEncoding,
 }
 
@@ -527,8 +528,10 @@ func TestMarshalDialogueRules(t *testing.T) {
 			DialogueServiceUser:     userNull(),
 			DialogueServiceProvider: ptr(wire.AssociateSourceDiagnosticDialogueServiceProviderValueNullValue()),
 		}), is: tcap.ErrResultSourceDiagnosticMultipleAlternatives, path: "Dialogue.Response.ResultSourceDiagnostic"},
-		{name: "RSD provider no reason", msg: rsd(tcap.ResultSourceDiagnostic{DialogueServiceProvider: ptr(wire.AssociateSourceDiagnosticDialogueServiceProviderValueNoReasonGivenValue())}),
-			want: tlv("65", hexOTID, hexDTID, dialoguePortion(hexDialogueAS, tlv("61", hexPV1, hexACN3, "a203020100", "a305a203020101")))},
+		{name: "accepted provider no reason", msg: rsd(tcap.ResultSourceDiagnostic{DialogueServiceProvider: ptr(tcap.NewDialogueServiceProviderDiagnostic(1))}),
+			is: tcap.ErrUnexpectedDialogueDiagnostic, path: "Dialogue.Response.ResultSourceDiagnostic"},
+		{name: "accepted user no reason", msg: rsd(tcap.ResultSourceDiagnostic{DialogueServiceUser: ptr(tcap.NewDialogueServiceUserDiagnostic(1))}),
+			want: tlv("65", hexOTID, hexDTID, dialoguePortion(hexDialogueAS, tlv("61", hexPV1, hexACN3, "a203020100", "a305a103020101")))},
 
 		// Protocol version, Q.774 clause 3.2.3.
 		{name: "AARQ version1 and bit 1", msg: beginD(aarqD(pv("c0", 2), acn3, nil)), want: "62374804010203046b1e281c060700118605010101a011600f800206c0a1090607040000010014036c0fa10d02010102012d30050403010203"},
@@ -584,13 +587,15 @@ func TestMarshalExternal(t *testing.T) {
 		{name: "user information present empty", msg: &tcap.Begin{OTID: tidO, Dialogue: aarqD(pv1(), acn3, []tcap.External{}), Components: []tcap.Component{invokeC(1)}},
 			want: "62394804010203046b20281e060700118605010101a013601180020780a109060704000001001403be006c0fa10d02010102012d30050403010203"},
 
+		{name: "descriptor outside opaque", msg: &tcap.End{DTID: tidD, Dialogue: &tcap.Dialogue{Opaque: opaqueE(), DataValueDescriptor: ptr("abc")}},
+			is: tcap.ErrUnexpectedDialogueDescriptor, path: "Dialogue.DataValueDescriptor"},
 		{name: "encoding zero", msg: opaque(tcap.External{DirectReference: "1.2.3.4", SingleASN1Type: single}), is: tcap.ErrExternalEncoding, pathPrefix: "Dialogue"},
 		{name: "encoding four", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalEncoding(4), SingleASN1Type: single}), is: tcap.ErrExternalEncoding},
 		{name: "single with octet-aligned set", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single, OctetAligned: hx("01")}), is: tcap.ErrExternalEncoding},
 		{name: "single with arbitrary set", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single, Arbitrary: runtime.BitString{Bytes: hx("ff"), BitLength: 8}}), is: tcap.ErrExternalEncoding},
 		{name: "octet-aligned with single set", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalOctetAligned, OctetAligned: hx("01"), SingleASN1Type: single}), is: tcap.ErrExternalEncoding},
 		{name: "arbitrary with octet-aligned set", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalArbitrary, Arbitrary: runtime.BitString{Bytes: hx("ff"), BitLength: 8}, OctetAligned: hx("01")}), is: tcap.ErrExternalEncoding},
-		{name: "user information encoding zero", msg: userInfo(tcap.External{DirectReference: "1.2.3.4"}), is: tcap.ErrExternalEncoding, pathPrefix: "Dialogue.Request"},
+		{name: "user information encoding zero", msg: userInfo(tcap.External{DirectReference: "1.2.3.4"}), is: tcap.ErrExternalEncoding, path: "Dialogue.Request.UserInformation[1]"},
 		{name: "single nil", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type}), is: ber.ErrTruncated},
 		{name: "single two values", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: hx("05000500")}), is: ber.ErrExtraData},
 		{name: "single truncated", msg: userInfo(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: hx("0403aabb")}), is: ber.ErrTruncated},
@@ -598,11 +603,39 @@ func TestMarshalExternal(t *testing.T) {
 		{name: "single nested element truncated", msg: opaque(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: hx("300430303030")}), is: ber.ErrTruncated},
 		{name: "user information nested element truncated", msg: userInfo(tcap.External{DirectReference: "1.2.3.4", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: hx("300430303030")}), is: ber.ErrTruncated},
 		{name: "direct reference invalid", msg: opaque(tcap.External{DirectReference: "1.2.x", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single}), is: tcap.ErrInvalidOID},
-		{name: "user information direct reference invalid", msg: userInfo(tcap.External{DirectReference: "7.1", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single}), is: tcap.ErrInvalidOID},
+		{name: "user information direct reference invalid", msg: userInfo(tcap.External{DirectReference: "7.1", Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single}), is: tcap.ErrInvalidOID, path: "Dialogue.Request.UserInformation[1].DirectReference"},
 		// X.690 (02/2021) clause 8.18.4 Table 2: an EXTERNAL needs a direct
 		// or an indirect reference; go-asn1 reports ber.ErrInvalidValue
 		// (runtime/ber/external.go, encodeExternal).
 		{name: "no reference", msg: opaque(tcap.External{Encoding: runtime.ExternalSingleASN1Type, SingleASN1Type: single}), is: ber.ErrInvalidValue, path: "Dialogue.Opaque"},
 		{name: "user information no reference", msg: userInfo(tcap.External{Encoding: runtime.ExternalOctetAligned, OctetAligned: hx("01")}), is: ber.ErrInvalidValue},
 	})
+}
+
+func TestDialogueSenderRestrictions(t *testing.T) {
+	wide := new(big.Int).Lsh(big.NewInt(1), 64)
+	for _, diag := range []tcap.ResultSourceDiagnostic{
+		{DialogueServiceProvider: ptr(tcap.NewDialogueServiceProviderDiagnostic(0))},
+		{DialogueServiceUser: ptr(tcap.NewDialogueServiceUserDiagnostic(tcap.DialogueServiceUserApplicationContextNameNotSupported))},
+		{DialogueServiceUser: ptr(tcap.NewDialogueServiceUserDiagnostic(-1))},
+		{DialogueServiceUser: ptr(wire.NewAssociateSourceDiagnosticDialogueServiceUserValue(wide))},
+	} {
+		d := tcap.NewAcceptDialogue(acn3, nil)
+		d.Response.ResultSourceDiagnostic = diag
+		runMarshalCases(t, []marshalCase{
+			{name: "Continue", msg: &tcap.Continue{OTID: tidO, DTID: tidD, Dialogue: d}, is: tcap.ErrUnexpectedDialogueDiagnostic, path: "Dialogue.Response.ResultSourceDiagnostic"},
+			{name: "End", msg: &tcap.End{DTID: tidD, Dialogue: d}, is: tcap.ErrUnexpectedDialogueDiagnostic, path: "Dialogue.Response.ResultSourceDiagnostic"},
+		})
+	}
+	diag := tcap.ResultSourceDiagnostic{DialogueServiceProvider: ptr(tcap.NewDialogueServiceProviderDiagnostic(tcap.DialogueServiceProviderNoCommonDialoguePortion))}
+	for _, ui := range [][]tcap.External{{}, {mapUserAbortExt()}} {
+		d := tcap.NewRejectDialogue(acn3, diag, ui)
+		runMarshalCases(t, []marshalCase{{name: "version refusal with user information", msg: &tcap.Abort{DTID: tidD, Dialogue: d},
+			is: tcap.ErrUnexpectedUserInformation, path: "Dialogue.Response.UserInformation"}})
+	}
+	for _, source := range []tcap.ABRTSource{tcap.NewABRTSource(-1), tcap.NewABRTSource(2), wire.NewABRTSource(wide)} {
+		d := &tcap.Dialogue{Abort: &tcap.ABRT{AbortSource: source}}
+		runMarshalCases(t, []marshalCase{{name: "undefined source " + source.BigInt().String(), msg: &tcap.Abort{DTID: tidD, Dialogue: d},
+			is: tcap.ErrInvalidAbortSource, path: "Dialogue.Abort.AbortSource"}})
+	}
 }

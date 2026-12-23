@@ -294,3 +294,31 @@ func TestParseInspectionPortionLengthForm(t *testing.T) {
 		}
 	}
 }
+
+func TestComponentHeaderBeforeChild(t *testing.T) {
+	// Q.773 (06/97) clause 4.1.1 forbids the long length here. Only
+	// tolerance accepts the header and reaches the faulty component.
+	for _, input := range []string{
+		"620b4801016c8105a103020101", // missing operation code
+		"62084801016c8102af00",       // unknown component
+		"620b4801016c8105a103020201", // truncated invoke ID
+	} {
+		var pe *tcap.ParseError
+		_, err := tcap.Parse(hx(input))
+		if !errors.As(err, &pe) || pe.Portion != tcap.PortionTransaction || pe.ComponentIndex != -1 || pe.InvokeID != nil || pe.Components != nil || pe.OTID.String() != "01" {
+			t.Fatalf("strict %s: %v", input, err)
+		}
+		cause, ok := pe.PAbortCause()
+		if !ok || cause.BigInt().Int64() != tcap.PAbortCauseBadlyFormattedTransactionPortion {
+			t.Fatalf("strict %s: cause %v, %t", input, cause, ok)
+		}
+		var log tcap.ViolationLog
+		_, err = tcap.Parse(hx(input), tcap.WithTolerance(&log))
+		if !errors.As(err, &pe) || pe.Portion != tcap.PortionComponent || pe.ComponentIndex != 0 || len(log.Snapshot()) != 0 {
+			t.Fatalf("tolerant %s: %v, reports %v", input, err, log.Snapshot())
+		}
+		if _, ok := pe.PAbortCause(); ok {
+			t.Fatal("tolerated header caused a transaction abort")
+		}
+	}
+}

@@ -2,13 +2,14 @@ package tcap
 
 import (
 	"math/big"
-	"slices"
 
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
 )
 
-// ITU-T Q.773 (06/97) clause 3.1: retain absent portions and copy owned data.
-func decodeMessage(w *wire.TCMessage) (Message, *ParseError) {
+// decodeMessage consumes the decoded wire value. The generated decoder
+// detaches the transaction IDs (Q.773 (06/97) clause 3.1), including a
+// present-empty ID under tolerance. Transfer them to the message or error.
+func decodeMessage(w *wire.TCMessage, data []byte, limits DecodeLimits) (Message, *ParseError) {
 	var mt MessageType
 	var otid, dtid TransactionID
 	var dp *wire.DialoguePortion
@@ -32,27 +33,23 @@ func decodeMessage(w *wire.TCMessage) (Message, *ParseError) {
 		return nil, &ParseError{Portion: PortionTransaction, ComponentIndex: -1, Err: ErrUnrecognizedMessageType,
 			pAbortCause: PAbortCauseUnrecognizedMessageType, pAbortCauseSet: true}
 	}
-	pe := &ParseError{MessageType: mt, ComponentIndex: -1}
-	if mt == MessageTypeBegin || mt == MessageTypeContinue {
-		pe.OTID = append(TransactionID{}, otid...)
+	var contents []byte
+	if dp != nil {
+		contents = inspectedContents(data)
 	}
-	if mt == MessageTypeContinue || mt == MessageTypeEnd || mt == MessageTypeAbort {
-		pe.DTID = append(TransactionID{}, dtid...)
-	}
-	d, err := decodeDialogue(dp, mt)
+	d, err := decodeDialogue(dp, mt, contents, limits)
 	if err != nil {
-		pe.Portion, pe.Err = PortionDialogue, err
-		return nil, pe
+		return nil, &ParseError{MessageType: mt, OTID: otid, DTID: dtid,
+			Portion: PortionDialogue, ComponentIndex: -1, Err: err}
 	}
 	c, index, err := decodeComponents(cp)
 	if err != nil {
 		if len(c) == 0 {
 			c = nil
 		}
-		pe.Portion, pe.ComponentIndex, pe.Dialogue, pe.Components, pe.Err = PortionComponent, index, d, c, err
-		return nil, pe
+		return nil, &ParseError{MessageType: mt, OTID: otid, DTID: dtid,
+			Portion: PortionComponent, ComponentIndex: index, Dialogue: d, Components: c, Err: err}
 	}
-	otid, dtid = slices.Clone(otid), slices.Clone(dtid)
 	switch mt {
 	case MessageTypeBegin:
 		return &Begin{OTID: otid, Dialogue: d, Components: c}, nil
@@ -94,6 +91,9 @@ func decodeComponentID(v *big.Int) (int64, error) {
 	return v.Int64(), nil
 }
 
+// decodeComponent consumes a discarded wire component. The generated BER
+// decoder has already copied each open value (Invoke, ReturnError and both
+// ReturnResult forms) out of the input, so its buffer belongs to the caller.
 func decodeComponent(c wire.Component) (Component, error) {
 	var out Component
 	if c.ReturnResultNotLast != nil {
@@ -130,7 +130,7 @@ func decodeComponent(c wire.Component) (Component, error) {
 		}
 		v.OpCode = code
 		if w.Argument != nil {
-			v.Parameter = slices.Clone(w.Argument.Bytes)
+			v.Parameter = w.Argument.Bytes
 		}
 		out.Invoke = v
 	case r.ReturnResult != nil:
@@ -151,7 +151,7 @@ func decodeComponent(c wire.Component) (Component, error) {
 		}
 		v := &ReturnError{InvokeID: id, ErrorCode: code}
 		if w.Parameter != nil {
-			v.Parameter = slices.Clone(w.Parameter.Bytes)
+			v.Parameter = w.Parameter.Bytes
 		}
 		out.ReturnError = v
 	case r.Reject != nil:
@@ -183,7 +183,7 @@ func decodeResult(w *wire.ReturnResult) (*ReturnResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		v.Result = &Result{OpCode: code, Parameter: slices.Clone(w.Result.Result.Bytes)}
+		v.Result = &Result{OpCode: code, Parameter: w.Result.Result.Bytes}
 	}
 	return v, nil
 }

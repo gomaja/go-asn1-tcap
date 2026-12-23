@@ -8,7 +8,7 @@ import (
 )
 
 // Dialogue is the dialogue portion of a message (ITU-T Q.773 (06/97) clauses
-// 3.2 and 4.2.3). Exactly one field is set.
+// 3.2 and 4.2.3). Exactly one PDU or Opaque is set.
 //
 // Request, Response and Abort are the structured dialogue PDUs, carried under
 // dialogue-as-id; Unidirectional is the unstructured dialogue PDU, carried
@@ -36,12 +36,24 @@ import (
 // requires an AARQ or an AUDT to offer version1, and both Parse modes and
 // Marshal require an AARE to select only version1. The versions of a
 // received AARQ or AUDT are left to the stack to answer.
+//
+// Marshal checks acceptance diagnostics and version refusal user information
+// (Q.774 clauses 3.2.1.2 and 3.2.3), ABRT sources (Q.773 Table 60) and
+// provider ABRT user information (Q.774 clause 3.2.2.1). Both Parse modes
+// retain these fields as received, including unrecognized ABRT sources.
 type Dialogue struct {
 	Request        *AARQ
 	Response       *AARE
 	Abort          *ABRT
 	Unidirectional *AUDT
 	Opaque         *External
+
+	// DataValueDescriptor is the optional EXTERNAL descriptor for a known
+	// PDU (X.690 (02/2021) clause 8.18.3). For Opaque use the descriptor
+	// on the External itself. Both fields hold GraphicString octets.
+	// Supported sets are ISO-IR 6 (0x20 through 0x7e including SPACE)
+	// and ISO-IR 100 explicitly designated in G1 and invoked in GR.
+	DataValueDescriptor *string
 }
 
 // AARQ is the dialogue request APDU (Q.773 clause 3.2.1, AARQ-apdu).
@@ -164,6 +176,7 @@ type AUDT struct {
 
 // External is an EXTERNAL value (ITU-T X.690 (02/2021) clause 8.18): one
 // element of dialogue user information, or an Opaque dialogue portion.
+// DataValueDescriptor uses the same repertoire as Dialogue.DataValueDescriptor.
 //
 // Encoding selects which of SingleASN1Type, OctetAligned and Arbitrary holds
 // the data value; the other two are empty. SingleASN1Type is the complete BER

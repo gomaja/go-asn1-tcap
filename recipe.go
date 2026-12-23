@@ -30,7 +30,8 @@ func NewAcceptDialogue(applicationContextName OID, userInformation []External) *
 // no-reason-given when the dialogue is refused for another reason. Q.774
 // clause 3.2.3 uses dialogue-service-provider no-common-dialogue-portion,
 // with the received application context name and no user information, when
-// the request does not offer protocol version 1.
+// the request does not offer protocol version 1. Marshal rejects even an
+// empty, non-nil userInformation in this case.
 func NewRejectDialogue(applicationContextName OID, diagnostic ResultSourceDiagnostic, userInformation []External) *Dialogue {
 	return &Dialogue{Response: &AARE{ProtocolVersion: ProtocolVersion1(), ApplicationContextName: applicationContextName,
 		Result: NewAssociateResult(AssociateResultRejectPermanent), ResultSourceDiagnostic: cloneDiagnostic(diagnostic), UserInformation: cloneExternals(userInformation)}}

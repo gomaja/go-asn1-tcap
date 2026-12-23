@@ -88,7 +88,8 @@ func Parse(data []byte, opts ...ParseOption) (message Message, returnErr error) 
 		}
 		opt.applyParseOption(&config)
 	}
-	var decodeOpts []ber.DecodeOption
+	// Conversion discards the wire model. Marshal always builds a new one.
+	decodeOpts := []ber.DecodeOption{ber.WithoutReplayCapture()}
 	if config.tolerant {
 		decodeOpts = append(decodeOpts, ber.WithTolerance(config.log))
 	}
@@ -129,7 +130,7 @@ func Parse(data []byte, opts ...ParseOption) (message Message, returnErr error) 
 		}
 		return nil, pe
 	}
-	m, pe := decodeMessage(&w)
+	m, pe := decodeMessage(&w, data, limits)
 	if pe != nil {
 		if pe.ComponentIndex >= 0 {
 			pe.InvokeID, pe.ComponentType = inspectComponent(data, pe.ComponentIndex, decodeOpts)

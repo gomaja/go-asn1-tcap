@@ -99,7 +99,14 @@ func marshalMessage(m Message) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tcap: marshal %s: %w", mt, err)
 	}
+	if dialogue != nil && dialogue.DataValueDescriptor != nil {
+		return withDescriptor(out, *dialogue.DataValueDescriptor)
+	}
 	return out, nil
+}
+
+func componentError(index int, suffix string, err error) error {
+	return fieldError(fmt.Sprintf("Components[%d]%s", index, suffix), err)
 }
 
 // Q.773 clause 3.1 and Annex A map the ROS alternatives to components.
@@ -109,25 +116,23 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 	}
 	out := &wire.ComponentPortion{Values: make([]wire.Component, len(cs))}
 	for i, c := range cs {
-		path := fmt.Sprintf("Components[%d]", i)
 		count := set(c.Invoke != nil) + set(c.ReturnResultLast != nil) + set(c.ReturnResultNotLast != nil) + set(c.ReturnError != nil) + set(c.Reject != nil)
 		if err := alternative(count, ErrComponentNoAlternative, ErrComponentMultipleAlternatives); err != nil {
-			return nil, fieldError(path, err)
+			return nil, componentError(i, "", err)
 		}
 		var ros wire.ROS
 		switch {
 		case c.Invoke != nil:
 			v := c.Invoke
-			p := path + ".Invoke"
 			w := wire.Invoke{InvokeId: wire.NewTCInvokeIdSetPresentInt64(v.InvokeID)}
 			if v.LinkedID != nil {
 				// Q.773 Table 20: [0] IMPLICIT INTEGER, not an explicit wrapper.
 				l := wire.NewInvokeLinkedIdPresentInt64(*v.LinkedID)
 				w.LinkedId = &l
 			}
-			code, err := encodeCode(v.OpCode, p+".OpCode")
+			code, err := encodeCode(v.OpCode)
 			if err != nil {
-				return nil, err
+				return nil, componentError(i, ".Invoke.OpCode", err)
 			}
 			w.Opcode = code
 			if v.Parameter != nil {
@@ -139,7 +144,7 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 			if v == nil {
 				v, name = c.ReturnResultNotLast, ".ReturnResultNotLast"
 			}
-			w, err := encodeResult(v, path+name)
+			w, err := encodeResult(v, i, name)
 			if err != nil {
 				return nil, err
 			}
@@ -149,10 +154,10 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 			}
 			ros = wire.NewROSReturnResult(w)
 		case c.ReturnError != nil:
-			v, p := c.ReturnError, path+".ReturnError"
-			code, err := encodeCode(v.ErrorCode, p+".ErrorCode")
+			v := c.ReturnError
+			code, err := encodeCode(v.ErrorCode)
 			if err != nil {
-				return nil, err
+				return nil, componentError(i, ".ReturnError.ErrorCode", err)
 			}
 			w := wire.ReturnError{InvokeId: wire.NewInvokeIdPresentInt64(v.InvokeID), Errcode: code}
 			if v.Parameter != nil {
@@ -160,14 +165,14 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 			}
 			ros = wire.NewROSReturnError(w)
 		case c.Reject != nil:
-			v, p := c.Reject, path+".Reject"
+			v := c.Reject
 			id := wire.NewInvokeIdAbsent(struct{}{})
 			if v.InvokeID != nil {
 				id = wire.NewInvokeIdPresentInt64(*v.InvokeID)
 			}
-			problem, err := encodeProblem(v.Problem, p+".Problem")
+			problem, err := encodeProblem(v.Problem)
 			if err != nil {
-				return nil, err
+				return nil, componentError(i, ".Reject.Problem", err)
 			}
 			ros = wire.NewROSReject(wire.Reject{InvokeId: id, Problem: problem})
 		}
@@ -178,15 +183,15 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 
 // Q.773 clause 3.1 makes both fields mandatory when result is present; Table
 // 16 note b says why the operation code is needed.
-func encodeResult(v *ReturnResult, path string) (wire.ReturnResult, error) {
+func encodeResult(v *ReturnResult, index int, name string) (wire.ReturnResult, error) {
 	w := wire.ReturnResult{InvokeId: wire.NewInvokeIdPresentInt64(v.InvokeID)}
 	if v.Result != nil {
-		code, err := encodeCode(v.Result.OpCode, path+".Result.OpCode")
+		code, err := encodeCode(v.Result.OpCode)
 		if err != nil {
-			return w, err
+			return w, componentError(index, name+".Result.OpCode", err)
 		}
 		if v.Result.Parameter == nil {
-			return w, fieldError(path+".Result.Parameter", ErrMissingResultParameter)
+			return w, componentError(index, name+".Result.Parameter", ErrMissingResultParameter)
 		}
 		w.Result = &wire.ReturnResultResult{Opcode: code, Result: runtime.RawValue{Bytes: slices.Clone(v.Result.Parameter)}}
 	}
@@ -194,36 +199,36 @@ func encodeResult(v *ReturnResult, path string) (wire.ReturnResult, error) {
 }
 
 // Q.773 clauses 4.2.2.3 and 4.2.2.5 use the X.880 Code CHOICE.
-func encodeCode(v Code, path string) (wire.Code, error) {
+func encodeCode(v Code) (wire.Code, error) {
 	switch v := v.(type) {
 	case *LocalCode:
 		if v != nil {
-			return encodeCode(*v, path)
+			return encodeCode(*v)
 		}
-		return wire.Code{}, fieldError(path, ErrCodeNoAlternative)
+		return wire.Code{}, ErrCodeNoAlternative
 	case *GlobalCode:
 		if v != nil {
-			return encodeCode(*v, path)
+			return encodeCode(*v)
 		}
-		return wire.Code{}, fieldError(path, ErrCodeNoAlternative)
+		return wire.Code{}, ErrCodeNoAlternative
 	case LocalCode:
 		return wire.NewCodeLocal(big.NewInt(int64(v))), nil
 	case GlobalCode:
 		arcs, err := parseOID(string(v))
 		if err != nil {
-			return wire.Code{}, fieldError(path, err)
+			return wire.Code{}, err
 		}
 		return wire.NewCodeGlobal(arcs), nil
 	default:
-		return wire.Code{}, fieldError(path, ErrCodeNoAlternative)
+		return wire.Code{}, ErrCodeNoAlternative
 	}
 }
 
 // Q.773 clause 4.2.2.6 requires one problem alternative.
-func encodeProblem(v Problem, path string) (wire.RejectProblemChoice, error) {
+func encodeProblem(v Problem) (wire.RejectProblemChoice, error) {
 	count := set(v.General != nil) + set(v.Invoke != nil) + set(v.ReturnResult != nil) + set(v.ReturnError != nil)
 	if err := alternative(count, ErrProblemNoAlternative, ErrProblemMultipleAlternatives); err != nil {
-		return wire.RejectProblemChoice{}, fieldError(path, err)
+		return wire.RejectProblemChoice{}, err
 	}
 	switch {
 	case v.General != nil:
