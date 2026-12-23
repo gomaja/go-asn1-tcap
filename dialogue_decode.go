@@ -5,11 +5,14 @@ import (
 
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
+	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/ber"
+	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/tag"
 )
 
 // ITU-T Q.773 (06/97) clauses 3.2 and 4.2.3 identify known dialogue PDUs.
-// An invalid known syntax never becomes opaque user data.
-func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error) {
+// An invalid known syntax never becomes opaque user data. The contents
+// start at the transaction IDs or, during inspection, at the dialogue.
+func decodeDialogue(dp *wire.DialoguePortion, mt MessageType, contents []byte, limits DecodeLimits) (*Dialogue, error) {
 	if dp == nil {
 		return nil, nil
 	}
@@ -97,7 +100,14 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 		}
 		d.Opaque = &x
 	}
-	// Q.774 Table 3 and clause 3.2.3; provider ABRT user information is accepted.
+	if d.Opaque == nil {
+		descriptor, err := dialogueDescriptor(contents, limits)
+		if err != nil {
+			return nil, err
+		}
+		d.DataValueDescriptor = descriptor
+	}
+	// Q.774 Table 3 and clause 3.2.3. Sender restrictions are separate.
 	if err := validateDialogue(&d, mt, false); err != nil {
 		return nil, err
 	}
@@ -105,6 +115,9 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 }
 
 func decodeExternal(e runtime.External) (External, error) {
+	if err := validateDescriptor(e.DataValueDescriptor); err != nil {
+		return External{}, err
+	}
 	v := External{IndirectReference: cloneBigInt(e.IndirectReference), DataValueDescriptor: clonePointer(e.DataValueDescriptor), Encoding: e.Encoding,
 		SingleASN1Type: slices.Clone(e.SingleASN1Type.Bytes), OctetAligned: slices.Clone(e.OctetAligned), Arbitrary: cloneBits(e.Arbitrary)}
 	if !e.DirectReference.IsZero() {
@@ -128,4 +141,56 @@ func decodeExternals(es []runtime.External) ([]External, error) {
 		out[i] = v
 	}
 	return out, nil
+}
+
+// Q.773 (06/97) clause 3.1. Only the transaction IDs precede a dialogue.
+// The codec has already validated these elements, including constructed
+// IDs accepted under WithTolerance.
+func dialogueOffset(contents []byte) (int, error) {
+	offset := 0
+	for {
+		t, err := ber.PeekTag(contents[offset:])
+		if err != nil {
+			return 0, err
+		}
+		if t.Class == tag.ClassApplication && t.Number == 11 {
+			return offset, nil
+		}
+		if t.Class != tag.ClassApplication || (t.Number != 8 && t.Number != 9) {
+			return 0, ber.ErrUnexpectedElement
+		}
+		_, n, _, err := ber.DecodeEncodedTLV(contents[offset:])
+		if err != nil {
+			return 0, err
+		}
+		offset += n
+	}
+}
+
+// A recognized EXTERNAL has direct-reference and no indirect-reference
+// (X.690 (02/2021) §§8.18.1–4). Read only the headers up to the optional
+// descriptor. External() would encode the entire inner PDU again.
+func dialogueDescriptor(contents []byte, limits DecodeLimits) (*string, error) {
+	start, err := dialogueOffset(contents)
+	if err != nil {
+		return nil, err
+	}
+	envelope := inspectedContents(contents[start:])
+	fields := inspectedContents(envelope)
+	_, n, _, err := ber.DecodeEncodedTLV(fields)
+	if err != nil {
+		return nil, err
+	}
+	t, err := ber.PeekTag(fields[n:])
+	if err != nil {
+		return nil, err
+	}
+	if t.Class != tag.ClassUniversal || t.Number != tag.TagObjectDesc {
+		return nil, nil
+	}
+	desc, _, err := ber.DecodeString(fields[n:], tag.TagObjectDesc, ber.WithDecodeLimits(limits))
+	if err != nil {
+		return nil, err
+	}
+	return &desc, nil
 }

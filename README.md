@@ -202,6 +202,13 @@ short form below 128 octets and otherwise in the fewest octets, and primitive
 strings (Q.773 clause 4.1.1). Parameters retain their supplied bytes and are
 checked only for well-formed BER.
 
+For an accepted AARE, `Marshal` requires a dialogue-service-user diagnostic
+of null (0) or no-reason-given (1) (Q.774 clause 3.2.1.2). An ABRT source
+must be user (0) or provider (1) (Q.773 Table 60). A provider ABRT and an
+AARE refusing a version with no-common-dialogue-portion must omit user
+information (Q.774 clauses 3.2.2.1 and 3.2.3). Pass nil in those cases.
+Both `Parse` modes retain these fields as received.
+
 `Parse` applies the receiver rules. By default it accepts BER with the
 restrictions of Q.773 clause 4.1.1 in TCAP's own syntax: lengths below 128
 octets in the short form, long-form lengths in the fewest octets, and OCTET
@@ -304,7 +311,11 @@ AUDT versions are kept for the stack to answer.
 
 The codec decodes the dialogue-as and uniDialogue-as abstract syntaxes into
 AARQ, AARE, ABRT and AUDT; a dialogue portion in any other abstract syntax is
-an `Opaque` EXTERNAL. An EXTERNAL whose direct reference is one of those two
+an `Opaque` EXTERNAL. For the four recognized PDUs, `Dialogue.DataValueDescriptor`
+retains the optional EXTERNAL descriptor (X.690 clause 8.18.3). A nil pointer
+means absent. For other syntaxes use `Dialogue.Opaque.DataValueDescriptor`.
+
+An EXTERNAL whose direct reference is one of those two
 names and that also carries an indirect reference (Q.773 clause 4.2.3) is never
 an `Opaque`: strict `Parse` refuses it with the codec's `*ber.ValidationError`,
 and under `WithTolerance`, where the codec leaves its PDU undecoded, with

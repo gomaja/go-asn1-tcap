@@ -82,10 +82,14 @@ func inspectFailure(data []byte, opts []ber.DecodeOption, transactionOnly bool, 
 	// outer header is invalid or the last child cannot be delimited.
 	children, scanErr := scanChildren(value, limits)
 	idCount = children.idCount
-	var rootFailure *ber.ElementError
-	if validation != nil && errors.As(validation, &rootFailure) && len(rootFailure.ChildIndexes()) == 0 {
-		pe.Err = joinErrors(pe.Err, firstLimit(validation))
-		return pe
+	var elementFailure *ber.ElementError
+	var failurePath []int
+	if errors.As(validation, &elementFailure) {
+		failurePath = elementFailure.ChildIndexes()
+		if len(failurePath) == 0 {
+			pe.Err = joinErrors(pe.Err, firstLimit(validation))
+			return pe
+		}
 	}
 	if n != 0 && n != len(data) {
 		return pe
@@ -122,7 +126,7 @@ func inspectFailure(data []byte, opts []ber.DecodeOption, transactionOnly bool, 
 	}
 	dialogueFailure := isDialogueFailure(data, failure)
 	var dialogue *Dialogue
-	for _, child := range children.leading {
+	for childIndex, child := range children.leading {
 		t, _, value, delimErr := ber.DecodeTLV(child, opts...)
 		if delimErr != nil {
 			t, _ = ber.PeekTag(child)
@@ -134,7 +138,7 @@ func inspectFailure(data []byte, opts []ber.DecodeOption, transactionOnly bool, 
 			err := w.UnmarshalBER(child, opts...)
 			var d *Dialogue
 			if err == nil {
-				d, err = decodeDialogue(&w, pe.MessageType)
+				d, err = decodeDialogue(&w, pe.MessageType, child, limits)
 			}
 			if errors.Is(err, ber.ErrResourceLimit) {
 				pe.Err = err
@@ -160,6 +164,12 @@ func inspectFailure(data []byte, opts []ber.DecodeOption, transactionOnly bool, 
 			}
 			dialogue = d
 		case 12:
+			// A Q.773 (06/97) clause 4.1.1 failure at the portion itself
+			// belongs to the transaction. Only descend if the codec accepted
+			// its header in this mode (Q.774 Tables 5 and 7).
+			if len(failurePath) == 1 && failurePath[0] == childIndex {
+				return pe
+			}
 			var prefix []Component
 			index := 0
 			for len(value) > 0 {

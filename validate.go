@@ -1,7 +1,11 @@
 package tcap
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
+	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/ber"
 )
 
 func fieldError(path string, err error) error {
@@ -56,6 +60,11 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 	if !allowed {
 		return fieldError("Dialogue", ErrUnexpectedDialoguePDU)
 	}
+	if d.Opaque == nil {
+		if err := validateDescriptor(d.DataValueDescriptor); err != nil {
+			return fieldError("Dialogue.DataValueDescriptor", err)
+		}
+	}
 	if r := d.Response; r != nil {
 		// Q.774 Table 3, Note 3 and clauses 3.2.1.2 and 3.2.3: an AARE accepts
 		// the dialogue in a Continue or an End and rejects it permanently in an
@@ -68,9 +77,41 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 		if !onlyVersion1(r.ProtocolVersion) {
 			return fieldError("Dialogue.Response.ProtocolVersion", ErrUnsupportedProtocolVersion)
 		}
-		count := set(r.ResultSourceDiagnostic.DialogueServiceUser != nil) + set(r.ResultSourceDiagnostic.DialogueServiceProvider != nil)
+		diag := r.ResultSourceDiagnostic
+		count := set(diag.DialogueServiceUser != nil) + set(diag.DialogueServiceProvider != nil)
 		if err := alternative(count, ErrResultSourceDiagnosticNoAlternative, ErrResultSourceDiagnosticMultipleAlternatives); err != nil {
 			return fieldError("Dialogue.Response.ResultSourceDiagnostic", err)
+		}
+		if sender && accepted {
+			// ITU-T Q.774 (06/97) clause 3.2.1.2, dialogue confirmation and end.
+			user := diag.DialogueServiceUser
+			if user == nil {
+				return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+			}
+			if code, ok := user.AsInt64(); !ok || code != DialogueServiceUserNull && code != DialogueServiceUserNoReasonGiven {
+				return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+			}
+		}
+		if sender && !accepted {
+			// ITU-T Q.773 (06/97) Table 59 defines values 0..2 for both
+			// dialogue-service-user and dialogue-service-provider diagnostics.
+			if diag.DialogueServiceUser != nil {
+				if code, ok := diag.DialogueServiceUser.AsInt64(); !ok || code < DialogueServiceUserNull || code > DialogueServiceUserApplicationContextNameNotSupported {
+					return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+				}
+			}
+			if diag.DialogueServiceProvider != nil {
+				if code, ok := diag.DialogueServiceProvider.AsInt64(); !ok || code < DialogueServiceProviderNull || code > DialogueServiceProviderNoCommonDialoguePortion {
+					return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+				}
+			}
+		}
+		// ITU-T Q.774 (06/97) clause 3.2.3 and Q.773 Table 59. Even an
+		// empty user-information sequence is present.
+		if sender && !accepted && diag.DialogueServiceProvider != nil && r.UserInformation != nil {
+			if code, ok := diag.DialogueServiceProvider.AsInt64(); ok && code == DialogueServiceProviderNoCommonDialoguePortion {
+				return fieldError("Dialogue.Response.UserInformation", ErrUnexpectedUserInformation)
+			}
 		}
 	}
 	if sender {
@@ -80,9 +121,16 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 		if r := d.Unidirectional; r != nil && !OffersVersion1(r.ProtocolVersion) {
 			return fieldError("Dialogue.Unidirectional.ProtocolVersion", ErrUnsupportedProtocolVersion)
 		}
-		// Q.774 clause 3.2.2.1 excludes user information only when sending provider ABRT.
-		if r := d.Abort; r != nil && r.AbortSource.BigInt().Cmp(bigOne) == 0 && r.UserInformation != nil {
-			return fieldError("Dialogue.Abort.UserInformation", ErrUnexpectedUserInformation)
+		if r := d.Abort; r != nil {
+			// ITU-T Q.773 (06/97) Table 60 defines only these two sources.
+			source, ok := r.AbortSource.AsInt64()
+			if !ok || source != ABRTSourceDialogueServiceUser && source != ABRTSourceDialogueServiceProvider {
+				return fieldError("Dialogue.Abort.AbortSource", ErrInvalidAbortSource)
+			}
+			// Q.774 clause 3.2.2.1 excludes user information on provider abort.
+			if source == ABRTSourceDialogueServiceProvider && r.UserInformation != nil {
+				return fieldError("Dialogue.Abort.UserInformation", ErrUnexpectedUserInformation)
+			}
 		}
 	}
 	return nil
@@ -103,4 +151,34 @@ func onlyVersion1(v *runtime.BitString) bool {
 		}
 	}
 	return true
+}
+
+// X.680 (02/2021) §48.3, Table 8 and X.690 (02/2021) §8.23.5,
+// Table 3. GraphicString starts with ISO-IR 6 in G0 and no control set.
+// Keep the encoded octets, including explicit designations, intact.
+func validateDescriptor(descriptor *string) error {
+	if descriptor == nil {
+		return nil
+	}
+	s := *descriptor
+	// ISO/IEC 2022:1994 §§7.3, 8.3.2. The 96 positions of ISO-IR 100
+	// become available in GR only after designation and invocation.
+	var latin1, invoked bool
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] >= 0x20 && s[i] <= 0x7e, invoked && s[i] >= 0xa0:
+			i++
+		case strings.HasPrefix(s[i:], "\x1b(B"): // explicit ISO-IR 6
+			i += 3
+		case strings.HasPrefix(s[i:], "\x1b-A"): // ISO-IR 100 in G1
+			latin1 = true
+			i += 3
+		case latin1 && strings.HasPrefix(s[i:], "\x1b~"): // LS1R
+			invoked = true
+			i += 2
+		default:
+			return fmt.Errorf("%w: invalid or unsupported ObjectDescriptor octet at offset %d", ber.ErrInvalidValue, i)
+		}
+	}
+	return nil
 }

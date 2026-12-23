@@ -197,9 +197,8 @@ func TestInternalConversionCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parameter[2] = 7
-	if c.Invoke.Parameter[2] != 9 {
-		t.Fatal("decoded component aliases wire value")
+	if &c.Invoke.Parameter[0] != &parameter[0] {
+		t.Fatal("conversion copied an already detached argument")
 	}
 	w, err := encodeComponents([]Component{c})
 	if err != nil {
@@ -223,7 +222,7 @@ func TestInternalConversionCopies(t *testing.T) {
 	if e.IndirectReference.Int64() != 3 || *e.DataValueDescriptor != "description" || e.Arbitrary.Bytes[0] != 0x80 {
 		t.Fatal("decoded EXTERNAL aliases wire value")
 	}
-	encoded, err := encodeExternal(e, "External")
+	encoded, err := encodeExternal(e, "External", -1)
 	if err != nil {
 		t.Fatal(err)
 	}

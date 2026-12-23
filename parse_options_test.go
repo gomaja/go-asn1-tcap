@@ -2,6 +2,7 @@ package tcap_test
 
 import (
 	"errors"
+	"sync"
 	"testing"
 
 	tcap "github.com/gomaja/go-asn1-tcap"
@@ -47,5 +48,39 @@ func TestParseLastToleranceWins(t *testing.T) {
 				t.Fatalf("component %s, first nil %t: Parse = %#v, %v; logs %v / %v", component, firstNil, m, err, first.Snapshot(), second.Snapshot())
 			}
 		}
+	}
+}
+
+func TestConcurrentSharedViolationLog(t *testing.T) {
+	var log tcap.ViolationLog
+	opt := tcap.WithTolerance(&log)
+	good := hx("620448810101")              // one long-form length below 128
+	bad := hx("620b4801016c8105a103020101") // tolerated length, then missing opcode
+	const workers, iterations = 8, 24
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for range iterations {
+				if _, err := tcap.Parse(good, opt); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := tcap.Parse(bad, opt); err == nil {
+					t.Error("accepted an incomplete Invoke")
+					return
+				}
+				// Mutating a snapshot must leave all other readers unaffected.
+				snapshot := log.Snapshot()
+				if len(snapshot) == 0 || len(snapshot[0].ChildIndexes) != 1 || snapshot[0].ChildIndexes[0] != 0 {
+					t.Error("missing or corrupted violation location")
+					return
+				}
+				snapshot[0].ChildIndexes[0] = -1
+			}
+		})
+	}
+	wg.Wait()
+	if got := len(log.Snapshot()); got != workers*iterations {
+		t.Fatalf("got %d reports, want one per successful parse (%d)", got, workers*iterations)
 	}
 }

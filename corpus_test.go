@@ -506,13 +506,12 @@ func jsonText(v any) string {
 	return string(data)
 }
 
-// assertExactMessage keeps protocol-version presence when comparing API
-// round trips, including an explicitly encoded DEFAULT {version1}.
+// Compare the typed API values directly. Corpus JSON intentionally elides
+// some presence distinctions and decoding JSON into any rounds large codes.
 func assertExactMessage(t testing.TB, a, b tcap.Message) {
 	t.Helper()
-	na, nb := normalize(a), normalize(b)
-	if !reflect.DeepEqual(canonicalJSON(t, na), canonicalJSON(t, nb)) {
-		t.Errorf("messages differ:\n  %s\n  %s", jsonText(na), jsonText(nb))
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("messages differ:\n  %s\n  %s", jsonText(a), jsonText(b))
 	}
 }
 

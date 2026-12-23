@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
@@ -544,6 +545,45 @@ func TestParseDecodeLimits(t *testing.T) {
 	}
 }
 
+// A second decode on separate storage snapshots all typed fields, including
+// nested open values and error context, even when Marshal would reject them.
+func parseAndCheckOwnership(t *testing.T, data []byte, opts ...tcap.ParseOption) (tcap.Message, error) {
+	t.Helper()
+	input := bytes.Clone(data)
+	msg, err := tcap.Parse(input, opts...)
+	want, wantErr := tcap.Parse(data, opts...)
+	for i := range input {
+		input[i] ^= 0xff
+	}
+	assertExactMessage(t, msg, want)
+	if err != nil || wantErr != nil {
+		var got, before *tcap.ParseError
+		if !errors.As(err, &got) || !errors.As(wantErr, &before) {
+			t.Fatalf("inconsistent parse errors for %x: %v, %v", data, err, wantErr)
+		}
+		// Compare the diagnostic text and the typed context separately from
+		// the codec's private error chain.
+		if got.Error() != before.Error() || got.MessageType != before.MessageType || got.Portion != before.Portion ||
+			got.ComponentIndex != before.ComponentIndex || got.ComponentType != before.ComponentType ||
+			!reflect.DeepEqual(got.OTID, before.OTID) || !reflect.DeepEqual(got.DTID, before.DTID) ||
+			!reflect.DeepEqual(got.InvokeID, before.InvokeID) || !reflect.DeepEqual(got.Dialogue, before.Dialogue) ||
+			!reflect.DeepEqual(got.Components, before.Components) {
+			t.Fatalf("parse error changed after input mutation for %x: %+v, want %+v", data, *got, *before)
+		}
+	}
+	return msg, err
+}
+
+// Include all four open parameter positions and nested user information in
+// the valid prefix of a component failure.
+func ownershipMessage(last string) string {
+	aarq := tlv("60", hexPV1, hexACN3, tlv("be", hexOpaqueExt))
+	dp := tlv("6b", tlv("28", hexDialogueAS, "0703616263", tlv("a0", aarq)))
+	return tlv("62", hexOTID, dp, tlv("6c", hexInvoke,
+		"a20e020102300902012d30040402aabb", "a70e020103300902012d30040402ccdd",
+		"a3090201040201010401ff", last))
+}
+
 // TestParseDoesNotAlias: "The returned message does not alias data"
 // (parse.go); nor does a ParseError (errors.go).
 func TestParseDoesNotAlias(t *testing.T) {
@@ -558,32 +598,29 @@ func TestParseDoesNotAlias(t *testing.T) {
 		"62184804010203046c10a10e02010102012d3081050403010203",
 	}
 	for _, s := range inputs {
-		data := hx(s)
-		msg, err := tcap.Parse(data, tcap.WithTolerance(&ber.ViolationLog{}))
-		if err != nil {
+		if _, err := parseAndCheckOwnership(t, hx(s), tcap.WithTolerance(&ber.ViolationLog{})); err != nil {
 			t.Fatalf("Parse %s: %v", s, err)
 		}
-		before := jsonText(normalize(msg))
-		for i := range data {
-			data[i] ^= 0xff
+	}
+	for _, opts := range [][]tcap.ParseOption{nil, {tcap.WithTolerance(&tcap.ViolationLog{})}} {
+		if _, err := parseAndCheckOwnership(t, hx(ownershipMessage("")), opts...); err != nil {
+			t.Fatal(err)
 		}
-		if after := jsonText(normalize(msg)); after != before {
-			t.Errorf("message changed with its input %s:\nbefore %s\n after %s", s, before, after)
+		for _, suffix := range []string{"a103020105", "a10e0201050209010000000000000000"} {
+			_, err := parseAndCheckOwnership(t, hx(ownershipMessage(suffix)), opts...)
+			var pe *tcap.ParseError
+			if !errors.As(err, &pe) || pe.ComponentIndex != 4 || len(pe.Components) != 4 || pe.Dialogue == nil || pe.Dialogue.Request == nil ||
+				pe.Dialogue.DataValueDescriptor == nil || *pe.Dialogue.DataValueDescriptor != "abc" || len(pe.Dialogue.Request.UserInformation) != 1 {
+				t.Fatalf("incomplete error context: %v", err)
+			}
 		}
 	}
-
-	data := hx(parseErrorContinueHex)
-	_, err := tcap.Parse(data, tcap.WithTolerance(&ber.ViolationLog{}))
-	var pe *tcap.ParseError
-	if !errors.As(err, &pe) {
-		t.Fatalf("Parse error %v, want *tcap.ParseError", err)
+	m, err := parseAndCheckOwnership(t, hx(tlv("62", "4800", tlv("6c", hexInvoke))), tcap.WithTolerance(&tcap.ViolationLog{}))
+	if err != nil {
+		t.Fatal(err)
 	}
-	before := jsonText([]any{pe.OTID.String(), pe.DTID.String(), normDialogue(pe.Dialogue), normComponents(pe.Components)})
-	for i := range data {
-		data[i] ^= 0xff
-	}
-	if after := jsonText([]any{pe.OTID.String(), pe.DTID.String(), normDialogue(pe.Dialogue), normComponents(pe.Components)}); after != before {
-		t.Errorf("ParseError changed with its input:\nbefore %s\n after %s", before, after)
+	if _, err := m.Marshal(); err == nil {
+		t.Fatal("expected a sender-invalid tolerant message")
 	}
 }
 
@@ -769,6 +806,174 @@ func TestParseOIDTextLimit(t *testing.T) {
 		if m != nil || !errors.As(err, &pe) || !errors.Is(err, runtime.ErrOIDTextLimit) ||
 			pe.Portion != tcap.PortionComponent || pe.ComponentIndex != 0 {
 			t.Fatalf("Parse tolerant=%t = %v, %v", tolerant, m, err)
+		}
+	}
+}
+
+func TestDialogueSenderRulesAllowReception(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  error
+	}{
+		{tlv("64", hexDTID, dialoguePortion(hexDialogueAS, tlv("61", hexACN3, "a203020100", "a305a203020101"))), tcap.ErrUnexpectedDialogueDiagnostic},
+		{tlv("67", hexDTID, dialoguePortion(hexDialogueAS, tlv("61", hexACN3, "a203020101", "a305a203020102", "be00"))), tcap.ErrUnexpectedUserInformation},
+		{tlv("67", hexDTID, dialoguePortion(hexDialogueAS, "6403800102")), tcap.ErrInvalidAbortSource},
+	} {
+		for _, opts := range [][]tcap.ParseOption{nil, {tcap.WithTolerance(&tcap.ViolationLog{})}} {
+			m, err := tcap.Parse(hx(tc.input), opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Marshal(); !errors.Is(err, tc.want) {
+				t.Fatalf("Marshal(%s) = %v, want %v", tc.input, err, tc.want)
+			}
+		}
+	}
+}
+
+// ITU-T X.690 (02/2021) clause 8.18.3 preserves presence as well as value.
+func TestDialogueDescriptor(t *testing.T) {
+	for _, descriptor := range []string{
+		"", "abc", " ~", "\x1b(Babc", "\x1b-A\x1b~\xa0\xe9\xff",
+		strings.Repeat("x", 100), strings.Repeat("x", 128),
+	} {
+		portion := func(as, pdu string) string {
+			return tlv("6b", tlv("28", as, tlv("07", hex.EncodeToString([]byte(descriptor))), tlv("a0", pdu)))
+		}
+		for _, input := range []string{
+			tlv("62", hexOTID, portion(hexDialogueAS, hexAARQ)),
+			tlv("65", hexOTID, hexDTID, portion(hexDialogueAS, hexAAREAcc)),
+			tlv("67", hexDTID, portion(hexDialogueAS, hexABRTUser)),
+			tlv("61", portion(hexUniAS, hexAUDT), tlv("6c", hexInvoke)),
+		} {
+			m := mustParse(t, input)
+			if got := messageDialogue(m).DataValueDescriptor; got == nil || *got != descriptor {
+				t.Errorf("descriptor in %s = %v, want %q", input, got, descriptor)
+			}
+			if got := hex.EncodeToString(mustMarshal(t, m)); got != input {
+				t.Errorf("round trip %s = %s", input, got)
+			}
+		}
+	}
+}
+
+// ITU-T X.680 (02/2021) §48.3, Table 8 and X.690 (02/2021) §8.23.5.
+func TestDialogueDescriptorRepertoire(t *testing.T) {
+	for _, bad := range []string{
+		"00", "410942", "0a", "1f", "7f", "80", "9f", "a0", "ff",
+		"1b", "1b2840ff", "1b7ea0", "1b2d41a0", "1b2d411b7e9f",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			input := tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, tlv("07", bad), tlv("a0", hexAARQ))))
+			m, err := tcap.Parse(hx(input))
+			var pe *tcap.ParseError
+			if m != nil || !errors.As(err, &pe) || pe.Portion != tcap.PortionDialogue || !errors.Is(err, ber.ErrInvalidValue) {
+				t.Errorf("Parse descriptor %s = %v, %v", bad, m, err)
+			}
+			begin := beginD(aarqD(pv1(), acn3, nil))
+			begin.Dialogue.DataValueDescriptor = ptr(string(hx(bad)))
+			out, err := begin.Marshal()
+			var fe *tcap.FieldError
+			if out != nil || !errors.As(err, &fe) || fe.Path != "Dialogue.DataValueDescriptor" || !errors.Is(err, ber.ErrInvalidValue) {
+				t.Errorf("Marshal descriptor %s = %x, %v", bad, out, err)
+			}
+		})
+	}
+}
+
+func TestExternalDescriptorRepertoire(t *testing.T) {
+	bad := opaqueE()
+	bad.DataValueDescriptor = ptr("\x00")
+	runMarshalCases(t, []marshalCase{
+		{name: "opaque", msg: &tcap.End{DTID: tidD, Dialogue: &tcap.Dialogue{Opaque: bad}},
+			is: ber.ErrInvalidValue, path: "Dialogue.Opaque.DataValueDescriptor"},
+		{name: "user information", msg: beginD(aarqD(pv1(), acn3, []tcap.External{*opaqueE(), *bad})),
+			is: ber.ErrInvalidValue, path: "Dialogue.Request.UserInformation[1].DataValueDescriptor"},
+	})
+	ext := tlv("28", "06032a0304", "070100", "a0040402aabb")
+	for _, input := range []string{
+		tlv("64", hexDTID, tlv("6b", ext)),
+		tlv("62", hexOTID, dialoguePortion(hexDialogueAS, tlv("60", hexACN3, tlv("be", hexOpaqueExt, ext)))),
+	} {
+		pe := reviewFailure(t, input)
+		if pe.Portion != tcap.PortionDialogue || !errors.Is(pe, ber.ErrInvalidValue) {
+			t.Fatalf("invalid descriptor in %s: %v", input, pe)
+		}
+	}
+}
+
+// X.690 (02/2021) §§8.7.3, 8.23.3. A descriptor can span string segments.
+func TestDialogueDescriptorConstructed(t *testing.T) {
+	input := func(last string) []byte {
+		return hx("6280688004040102030400006b802880" + hexDialogueAS +
+			"27800401610401" + last + "0000" + tlv("a0", hexAARQ) + "000000000000")
+	}
+	var log tcap.ViolationLog
+	opts := tcap.WithTolerance(&log)
+	if _, err := tcap.Parse(input("00"), opts); !errors.Is(err, ber.ErrInvalidValue) || len(log.Snapshot()) != 0 {
+		t.Fatalf("invalid segment: %v, reports %v", err, log.Snapshot())
+	}
+	m, err := tcap.Parse(input("62"), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, "07026162", tlv("a0", hexAARQ))))
+	if got := hex.EncodeToString(mustMarshal(t, m)); got != want {
+		t.Fatalf("Marshal = %s, want %s", got, want)
+	}
+}
+
+func TestDialogueDescriptorRaisedDepth(t *testing.T) {
+	limits := tcap.DefaultDecodeLimits()
+	value := "0500"
+	for range limits.MaxDepth + 2 {
+		value = tlv("30", value)
+	}
+	withDescriptor := func(desc string) []byte {
+		ui := tlv("be", tlv("28", "06012a", tlv("a0", value)))
+		pdu := tlv("60", hexPV1, hexACN3, ui)
+		return hx(tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, desc, tlv("a0", pdu))), tlv("6c", hexInvoke)))
+	}
+	input := withDescriptor("070161")
+	if _, err := tcap.Parse(input); !errors.Is(err, ber.ErrResourceLimit) {
+		t.Fatalf("default depth: %v", err)
+	}
+	limits.MaxDepth *= 2
+	m, err := tcap.Parse(input, tcap.WithDecodeLimits(limits))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustMarshal(t, m); !bytes.Equal(got, input) {
+		t.Fatal("changed the descriptor, user information or following component")
+	}
+	messageDialogue(m).DataValueDescriptor = ptr("bc")
+	if got := mustMarshal(t, m); !bytes.Equal(got, withDescriptor("07026263")) {
+		t.Fatal("edited descriptor did not round-trip")
+	}
+}
+
+func TestParseToleratedIDOwnership(t *testing.T) {
+	// Constructed OTID, present-empty DTID and an unrepresentable operation
+	// code exercise the conversion error path after a successful wire decode.
+	for _, last := range []string{"", "a10e0201050209010000000000000000"} {
+		input := hx(tlv("65", "680404020102", "4900", tlv("6c", hexInvoke, last)))
+		m, err := parseAndCheckOwnership(t, input, tcap.WithTolerance(&tcap.ViolationLog{}))
+		var otid, dtid tcap.TransactionID
+		if last == "" {
+			c, ok := m.(*tcap.Continue)
+			if !ok || err != nil {
+				t.Fatalf("Continue: %v", err)
+			}
+			otid, dtid = c.OTID, c.DTID
+		} else {
+			var pe *tcap.ParseError
+			if !errors.As(err, &pe) || !errors.Is(err, tcap.ErrUnrepresentableValue) || pe.ComponentIndex != 1 {
+				t.Fatalf("conversion error: %v", err)
+			}
+			otid, dtid = pe.OTID, pe.DTID
+		}
+		if otid.String() != "0102" || dtid == nil || len(dtid) != 0 {
+			t.Fatalf("wrong transaction IDs: %#v, %#v", otid, dtid)
 		}
 	}
 }

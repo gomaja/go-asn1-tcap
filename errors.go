@@ -83,9 +83,20 @@ var (
 	// result (ITU-T Q.774 (06/97) Table 3, Note 3; clauses 3.2.1.2 and 3.2.3).
 	ErrUnexpectedDialogueResult = errors.New("tcap: unexpected dialogue result")
 
-	// ErrUnexpectedUserInformation reports user information in an ABRT whose
-	// abort source is the dialogue service provider (Q.774 clause 3.2.2.1).
-	// This is a sender rule: Marshal applies it, and Parse accepts such an ABRT.
+	// ErrUnexpectedDialogueDescriptor reports a descriptor set outside
+	// the Opaque EXTERNAL, which has its own descriptor field.
+	ErrUnexpectedDialogueDescriptor = errors.New("tcap: set the descriptor on Dialogue.Opaque")
+
+	// ErrUnexpectedDialogueDiagnostic reports an invalid diagnostic on an
+	// outgoing accepted AARE (ITU-T Q.774 (06/97) clause 3.2.1.2).
+	ErrUnexpectedDialogueDiagnostic = errors.New("tcap: unexpected diagnostic for accepted dialogue")
+
+	// ErrInvalidAbortSource reports an outgoing ABRT with an undefined
+	// abort source (ITU-T Q.773 (06/97) Table 60).
+	ErrInvalidAbortSource = errors.New("tcap: invalid abort source")
+
+	// ErrUnexpectedUserInformation reports user information sent in a
+	// provider ABRT or a version refusal (Q.774 clauses 3.2.2.1 and 3.2.3).
 	ErrUnexpectedUserInformation = errors.New("tcap: unexpected user information")
 
 	// ErrUnsupportedProtocolVersion reports a protocol-version that does not

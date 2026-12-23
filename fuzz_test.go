@@ -3,6 +3,7 @@ package tcap_test
 import (
 	"bytes"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -14,9 +15,8 @@ import (
 
 // FuzzParse: Parse never panics and never changes its input; every error is
 // a *tcap.ParseError; a parsed message marshals, unless it breaks a rule
-// that only the sender applies (Dialogue in dialogue.go: the protocol-version
-// of an AARQ or AUDT and the user information of a provider ABRT are accepted
-// on receipt); the marshalled form parses back to the same message, and
+// that only the sender applies (see Dialogue in dialogue.go). The
+// marshalled form parses back to the same message and
 // marshals again to the same octets.
 func FuzzParse(f *testing.F) {
 	addParseSeeds(f)
@@ -44,7 +44,8 @@ func FuzzParse(f *testing.F) {
 		}
 		out, err := msg.Marshal()
 		if err != nil {
-			if errors.Is(err, tcap.ErrUnsupportedProtocolVersion) || errors.Is(err, tcap.ErrUnexpectedUserInformation) {
+			if errors.Is(err, tcap.ErrUnsupportedProtocolVersion) || errors.Is(err, tcap.ErrUnexpectedUserInformation) ||
+				errors.Is(err, tcap.ErrUnexpectedDialogueDiagnostic) || errors.Is(err, tcap.ErrInvalidAbortSource) {
 				return
 			}
 			t.Fatalf("Marshal of a parsed message %x: %v", data, err)
@@ -87,15 +88,10 @@ func FuzzParseError(f *testing.F) {
 			if set.limits != nil {
 				opts = append(opts, tcap.WithDecodeLimits(*set.limits))
 			}
-			input := bytes.Clone(data)
-			msg, err := tcap.Parse(input, opts...)
+			msg, err := parseAndCheckOwnership(t, data, opts...)
 			if err == nil {
-				out, merr := msg.Marshal()
-				for i := range input {
-					input[i] ^= 0xff
-				}
-				if out2, merr2 := msg.Marshal(); merr == nil && (merr2 != nil || !bytes.Equal(out, out2)) {
-					t.Fatalf("%s: the parsed message of %x aliases its input", set.name, data)
+				if msg == nil {
+					t.Fatalf("%s: %x: Parse returned nil message with nil error", set.name, data)
 				}
 				continue
 			}
@@ -128,13 +124,6 @@ func FuzzParseError(f *testing.F) {
 					t.Fatalf("%s: %x: invoke ID %d", set.name, data, *pe.InvokeID)
 				}
 			}
-			otid, dtid := pe.OTID.String(), pe.DTID.String()
-			for i := range input {
-				input[i] ^= 0xff
-			}
-			if pe.OTID.String() != otid || pe.DTID.String() != dtid {
-				t.Fatalf("%s: %x: transaction IDs alias the input", set.name, data)
-			}
 		}
 	})
 }
@@ -148,8 +137,30 @@ func addParseSeeds(f *testing.F) {
 	for _, c := range loadCaptures(f) {
 		f.Add(hx(c.Hex))
 	}
+	for _, code := range []tcap.LocalCode{1 << 53, 1<<53 + 1, math.MaxInt64 - 1, math.MaxInt64} {
+		m := beginWith(tcap.Component{Invoke: &tcap.Invoke{InvokeID: 1, OpCode: code}},
+			tcap.Component{ReturnError: &tcap.ReturnError{InvokeID: 2, ErrorCode: code}})
+		data, err := m.Marshal()
+		if err != nil {
+			f.Fatal(err)
+		}
+		decoded, err := tcap.Parse(data)
+		if err != nil {
+			f.Fatal(err)
+		}
+		assertExactMessage(f, m, decoded)
+		f.Add(data)
+	}
 	for _, s := range []string{
 		parseErrorContinueHex,
+		tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, "070100", tlv("a0", hexAARQ)))),
+		ownershipMessage(""),
+		ownershipMessage("a103020105"),
+		ownershipMessage("a10e0201050209010000000000000000"),
+		tlv("62", hexOTID, dialoguePortion(hexDialogueAS, tlv("60", hexACN3, "be00"))),
+		tlv("67", hexDTID, dialoguePortion(hexDialogueAS, "6403800102")),
+		tlv("62", "4800", tlv("6c", hexInvoke)),
+		tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, "0703616263", tlv("a0", hexAARQ)))),
 		"621c4804010203046b14281206032a030402010507036162638103010203",
 		"62134804010203046b0b280906032a0304820204f0",
 		"67114904050607086b092807020107a0020500",
