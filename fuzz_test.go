@@ -88,8 +88,11 @@ func FuzzParseError(f *testing.F) {
 			if set.limits != nil {
 				opts = append(opts, tcap.WithDecodeLimits(*set.limits))
 			}
-			_, err := parseAndCheckOwnership(t, data, opts...)
+			msg, err := parseAndCheckOwnership(t, data, opts...)
 			if err == nil {
+				if msg == nil {
+					t.Fatalf("%s: %x: Parse returned nil message with nil error", set.name, data)
+				}
 				continue
 			}
 			var pe *tcap.ParseError

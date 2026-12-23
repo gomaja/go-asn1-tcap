@@ -92,6 +92,20 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 				return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
 			}
 		}
+		if sender && !accepted {
+			// ITU-T Q.773 (06/97) Table 59 defines values 0..2 for both
+			// dialogue-service-user and dialogue-service-provider diagnostics.
+			if diag.DialogueServiceUser != nil {
+				if code, ok := diag.DialogueServiceUser.AsInt64(); !ok || code < DialogueServiceUserNull || code > DialogueServiceUserApplicationContextNameNotSupported {
+					return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+				}
+			}
+			if diag.DialogueServiceProvider != nil {
+				if code, ok := diag.DialogueServiceProvider.AsInt64(); !ok || code < DialogueServiceProviderNull || code > DialogueServiceProviderNoCommonDialoguePortion {
+					return fieldError("Dialogue.Response.ResultSourceDiagnostic", ErrUnexpectedDialogueDiagnostic)
+				}
+			}
+		}
 		// ITU-T Q.774 (06/97) clause 3.2.3 and Q.773 Table 59. Even an
 		// empty user-information sequence is present.
 		if sender && !accepted && diag.DialogueServiceProvider != nil && r.UserInformation != nil {

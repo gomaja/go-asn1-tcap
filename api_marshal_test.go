@@ -633,6 +633,18 @@ func TestDialogueSenderRestrictions(t *testing.T) {
 		runMarshalCases(t, []marshalCase{{name: "version refusal with user information", msg: &tcap.Abort{DTID: tidD, Dialogue: d},
 			is: tcap.ErrUnexpectedUserInformation, path: "Dialogue.Response.UserInformation"}})
 	}
+	for _, rdiag := range []tcap.ResultSourceDiagnostic{
+		{DialogueServiceUser: ptr(tcap.NewDialogueServiceUserDiagnostic(-1))},
+		{DialogueServiceUser: ptr(tcap.NewDialogueServiceUserDiagnostic(3))},
+		{DialogueServiceUser: ptr(wire.NewAssociateSourceDiagnosticDialogueServiceUserValue(wide))},
+		{DialogueServiceProvider: ptr(tcap.NewDialogueServiceProviderDiagnostic(-1))},
+		{DialogueServiceProvider: ptr(tcap.NewDialogueServiceProviderDiagnostic(3))},
+		{DialogueServiceProvider: ptr(wire.NewAssociateSourceDiagnosticDialogueServiceProviderValue(wide))},
+	} {
+		d := tcap.NewRejectDialogue(acn3, rdiag, nil)
+		runMarshalCases(t, []marshalCase{{name: "reject out-of-range diagnostic", msg: &tcap.Abort{DTID: tidD, Dialogue: d},
+			is: tcap.ErrUnexpectedDialogueDiagnostic, path: "Dialogue.Response.ResultSourceDiagnostic"}})
+	}
 	for _, source := range []tcap.ABRTSource{tcap.NewABRTSource(-1), tcap.NewABRTSource(2), wire.NewABRTSource(wide)} {
 		d := &tcap.Dialogue{Abort: &tcap.ABRT{AbortSource: source}}
 		runMarshalCases(t, []marshalCase{{name: "undefined source " + source.BigInt().String(), msg: &tcap.Abort{DTID: tidD, Dialogue: d},
