@@ -9,7 +9,7 @@ import (
 // decodeMessage consumes the decoded wire value. The generated decoder
 // detaches the transaction IDs (Q.773 (06/97) clause 3.1), including a
 // present-empty ID under tolerance. Transfer them to the message or error.
-func decodeMessage(w *wire.TCMessage, data []byte, limits DecodeLimits) (Message, *ParseError) {
+func decodeMessage(w *wire.TCMessage) (Message, *ParseError) {
 	var mt MessageType
 	var otid, dtid TransactionID
 	var dp *wire.DialoguePortion
@@ -33,11 +33,7 @@ func decodeMessage(w *wire.TCMessage, data []byte, limits DecodeLimits) (Message
 		return nil, &ParseError{Portion: PortionTransaction, ComponentIndex: -1, Err: ErrUnrecognizedMessageType,
 			pAbortCause: PAbortCauseUnrecognizedMessageType, pAbortCauseSet: true}
 	}
-	var contents []byte
-	if dp != nil {
-		contents = inspectedContents(data)
-	}
-	d, err := decodeDialogue(dp, mt, contents, limits)
+	d, err := decodeDialogue(dp, mt)
 	if err != nil {
 		return nil, &ParseError{MessageType: mt, OTID: otid, DTID: dtid,
 			Portion: PortionDialogue, ComponentIndex: -1, Err: err}

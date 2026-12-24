@@ -130,7 +130,7 @@ func Parse(data []byte, opts ...ParseOption) (message Message, returnErr error) 
 		}
 		return nil, pe
 	}
-	m, pe := decodeMessage(&w, data, limits)
+	m, pe := decodeMessage(&w)
 	if pe != nil {
 		if pe.ComponentIndex >= 0 {
 			pe.InvokeID, pe.ComponentType = inspectComponent(data, pe.ComponentIndex, decodeOpts)

@@ -1,10 +1,49 @@
 package tcap_test
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 
 	tcap "github.com/gomaja/go-asn1-tcap"
 )
+
+func TestDialogueDescriptorAllocations(t *testing.T) {
+	const size = 1 << 20
+	// Allow three descriptor-sized allocations plus overhead. Decoding the
+	// descriptor again during conversion would add another full copy.
+	m := beginD(aarqD(pv1(), acn3, nil))
+	m.Dialogue.DataValueDescriptor = new(strings.Repeat("x", size))
+	input := mustMarshal(t, m)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	parsed, err := tcap.Parse(input)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := messageDialogue(parsed).DataValueDescriptor; got == nil || *got != *m.Dialogue.DataValueDescriptor {
+		t.Fatal("large descriptor did not round-trip")
+	}
+	if used := after.TotalAlloc - before.TotalAlloc; used > 3*size+size/2 {
+		t.Errorf("Parse allocated %d bytes for a %d-byte descriptor", used, size)
+	}
+
+	// A short descriptor should not cause another copy of the large APDU.
+	ui := tcap.External{DirectReference: "1.2", Encoding: tcap.ExternalOctetAligned, OctetAligned: make([]byte, size)}
+	begin := beginD(aarqD(pv1(), acn3, []tcap.External{ui}))
+	marshalBytes := func(descriptor *string) uint64 {
+		begin.Dialogue.DataValueDescriptor = descriptor
+		runtime.ReadMemStats(&before)
+		mustMarshal(t, begin)
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	without, with := marshalBytes(nil), marshalBytes(new("abc"))
+	if with > without+size/2 {
+		t.Errorf("Marshal allocated %d bytes with a descriptor, %d without", with, without)
+	}
+}
 
 func BenchmarkParse(b *testing.B) {
 	for _, tc := range []struct{ name, input string }{
