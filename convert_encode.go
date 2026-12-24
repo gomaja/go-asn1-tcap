@@ -99,9 +99,6 @@ func marshalMessage(m Message) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tcap: marshal %s: %w", mt, err)
 	}
-	if dialogue != nil && dialogue.DataValueDescriptor != nil {
-		return withDescriptor(out, *dialogue.DataValueDescriptor)
-	}
 	return out, nil
 }
 

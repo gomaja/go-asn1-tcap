@@ -138,7 +138,7 @@ func inspectFailure(data []byte, opts []ber.DecodeOption, transactionOnly bool, 
 			err := w.UnmarshalBER(child, opts...)
 			var d *Dialogue
 			if err == nil {
-				d, err = decodeDialogue(&w, pe.MessageType, child, limits)
+				d, err = decodeDialogue(&w, pe.MessageType)
 			}
 			if errors.Is(err, ber.ErrResourceLimit) {
 				pe.Err = err

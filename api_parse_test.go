@@ -859,16 +859,29 @@ func TestDialogueDescriptor(t *testing.T) {
 
 // ITU-T X.680 (02/2021) §48.3, Table 8 and X.690 (02/2021) §8.23.5.
 func TestDialogueDescriptorRepertoire(t *testing.T) {
+	beginWithDescriptor := func(raw string) []byte {
+		ext := tlv("28", hexDialogueAS, tlv("07", raw), tlv("a0", hexAARQ))
+		return hx(tlv("62", hexOTID, tlv("6b", ext)))
+	}
+	// The generated BER codec accepts this foreign set. The package limits
+	// descriptors to ISO-IR 6 and 100 even under WithTolerance.
+	const foreign = "1b2d421b7ea1" // ESC - B, LS1R, 0xa1
+	var w wire.TCMessage
+	if err := w.UnmarshalBER(beginWithDescriptor(foreign)); err != nil {
+		t.Fatalf("generated codec rejected the foreign descriptor: %v", err)
+	}
 	for _, bad := range []string{
 		"00", "410942", "0a", "1f", "7f", "80", "9f", "a0", "ff",
-		"1b", "1b2840ff", "1b7ea0", "1b2d41a0", "1b2d411b7e9f",
+		"1b", "1b2840ff", "1b7ea0", "1b2d41a0", "1b2d411b7e9f", foreign,
 	} {
 		t.Run(bad, func(t *testing.T) {
-			input := tlv("62", hexOTID, tlv("6b", tlv("28", hexDialogueAS, tlv("07", bad), tlv("a0", hexAARQ))))
-			m, err := tcap.Parse(hx(input))
-			var pe *tcap.ParseError
-			if m != nil || !errors.As(err, &pe) || pe.Portion != tcap.PortionDialogue || !errors.Is(err, ber.ErrInvalidValue) {
-				t.Errorf("Parse descriptor %s = %v, %v", bad, m, err)
+			input := beginWithDescriptor(bad)
+			for _, opts := range [][]tcap.ParseOption{nil, {tcap.WithTolerance(&tcap.ViolationLog{})}} {
+				m, err := tcap.Parse(input, opts...)
+				var pe *tcap.ParseError
+				if m != nil || !errors.As(err, &pe) || pe.Portion != tcap.PortionDialogue || !errors.Is(err, ber.ErrInvalidValue) {
+					t.Errorf("Parse descriptor %s (tolerant=%t) = %v, %v", bad, opts != nil, m, err)
+				}
 			}
 			begin := beginD(aarqD(pv1(), acn3, nil))
 			begin.Dialogue.DataValueDescriptor = ptr(string(hx(bad)))
@@ -949,6 +962,10 @@ func TestDialogueDescriptorRaisedDepth(t *testing.T) {
 	messageDialogue(m).DataValueDescriptor = ptr("bc")
 	if got := mustMarshal(t, m); !bytes.Equal(got, withDescriptor("07026263")) {
 		t.Fatal("edited descriptor did not round-trip")
+	}
+	messageDialogue(m).DataValueDescriptor = nil
+	if got := mustMarshal(t, m); !bytes.Equal(got, withDescriptor("")) {
+		t.Fatal("removing the descriptor changed the user information or following component")
 	}
 }
 

@@ -6,8 +6,6 @@ import (
 
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
-	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/ber"
-	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/tag"
 )
 
 // ITU-T Q.773 (06/97) Tables 30-37 identify the dialogue abstract syntax.
@@ -40,7 +38,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		}
 		return &w, nil
 	}
-	var pdu wire.DialoguePDU
+	var portion wire.DialoguePortion
 	switch {
 	case d.Request != nil:
 		v, path := d.Request, "Dialogue.Request"
@@ -56,7 +54,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if ui != nil {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
-		pdu = wire.NewDialoguePDUDialogueRequest(w)
+		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueRequest(w))
 	case d.Response != nil:
 		v, path := d.Response, "Dialogue.Response"
 		acn, e := encodeOID(v.ApplicationContextName, path+".ApplicationContextName")
@@ -76,7 +74,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		} else {
 			w.ResultSourceDiagnostic = wire.NewAssociateSourceDiagnosticDialogueServiceProvider(*v.ResultSourceDiagnostic.DialogueServiceProvider)
 		}
-		pdu = wire.NewDialoguePDUDialogueResponse(w)
+		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueResponse(w))
 	case d.Abort != nil:
 		v, path := d.Abort, "Dialogue.Abort"
 		ui, e := encodeExternals(v.UserInformation, path+".UserInformation")
@@ -87,7 +85,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if ui != nil {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
-		pdu = wire.NewDialoguePDUDialogueAbort(w)
+		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueAbort(w))
 	case d.Unidirectional != nil:
 		v, path := d.Unidirectional, "Dialogue.Unidirectional"
 		acn, e := encodeOID(v.ApplicationContextName, path+".ApplicationContextName")
@@ -103,50 +101,12 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
 		uni := wire.NewUniDialoguePDUUnidialoguePDU(w)
-		portion := wire.NewDialoguePortionUniDialogue(uni)
-		return &portion, nil
+		portion = wire.NewDialoguePortionUniDialogue(uni)
 	}
-	portion := wire.NewDialoguePortionDialogue(pdu)
-	return &portion, nil
-}
-
-// The generated typed constructors omit the descriptor. Insert it after
-// direct-reference (X.690 (02/2021) §§8.18.1, 8.18.3) in the freshly
-// encoded, definite-length message. Only the three enclosing lengths change.
-func withDescriptor(message []byte, descriptor string) ([]byte, error) {
-	desc, err := ber.EncodeStringTagChecked(tag.TagObjectDesc, descriptor)
-	if err != nil {
+	if err := portion.SetDataValueDescriptor(d.DataValueDescriptor); err != nil {
 		return nil, fieldError("Dialogue.DataValueDescriptor", err)
 	}
-	mt, _, contents, err := ber.DecodeEncodedTLV(message)
-	if err != nil {
-		return nil, err
-	}
-	start, err := dialogueOffset(contents)
-	if err != nil {
-		return nil, err
-	}
-	dp, n, envelope, err := ber.DecodeEncodedTLV(contents[start:])
-	if err != nil {
-		return nil, err
-	}
-	ext, _, fields, err := ber.DecodeEncodedTLV(envelope)
-	if err != nil {
-		return nil, err
-	}
-	_, oidLen, _, err := ber.DecodeEncodedTLV(fields)
-	if err != nil {
-		return nil, err
-	}
-	envelope, err = ber.EncodeTLV(ext, slices.Insert(fields, oidLen, desc...))
-	if err != nil {
-		return nil, err
-	}
-	portion, err := ber.EncodeTLV(dp, envelope)
-	if err != nil {
-		return nil, err
-	}
-	return ber.EncodeTLV(mt, slices.Replace(contents, start, start+n, portion...))
+	return &portion, nil
 }
 
 func encodeOID(v OID, path string) (runtime.ObjectIdentifier, error) {

@@ -48,11 +48,16 @@ type Dialogue struct {
 	Unidirectional *AUDT
 	Opaque         *External
 
-	// DataValueDescriptor is the optional EXTERNAL descriptor for a known
-	// PDU (X.690 (02/2021) clause 8.18.3). For Opaque use the descriptor
-	// on the External itself. Both fields hold GraphicString octets.
-	// Supported sets are ISO-IR 6 (0x20 through 0x7e including SPACE)
-	// and ISO-IR 100 explicitly designated in G1 and invoked in GR.
+	// DataValueDescriptor preserves the EXTERNAL descriptor of a known PDU.
+	// For Opaque use the descriptor on the External itself. A conforming
+	// sender leaves the dialogue descriptor unset. ITU-T X.680 (02/2021)
+	// §37.3(c) requires explicit permission in a comment at the use of
+	// EXTERNAL. Q.773 (06/97) clause 3.1 and Tables 33–34 give none.
+	//
+	// Parse and Marshal preserve presence and raw GraphicString octets
+	// (X.690 (02/2021) §§8.18.3, 8.23.5). Both fields support ISO-IR 6
+	// (0x20 through 0x7e) and ISO-IR 100 designated in G1 and invoked in GR.
+	// BER permits redundant designations that CER and DER exclude (§11.4).
 	DataValueDescriptor *string
 }
 
