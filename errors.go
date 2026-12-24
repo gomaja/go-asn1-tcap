@@ -71,7 +71,7 @@ var (
 	// ErrUnexpectedDialoguePDU reports a dialogue PDU that the message type
 	// cannot carry (ITU-T Q.774 (06/97) Table 3), or a dialogue portion with
 	// the dialogue-as or uniDialogue-as direct-reference and no decoded PDU.
-	// Marshal returns it for an Opaque with either name. Parse returns it
+	// Marshal returns it for an otherwise valid Opaque with either name. Parse returns it
 	// under WithTolerance for an EXTERNAL that also carries an
 	// indirect-reference, whose PDU the codec leaves undecoded (Q.773 clause
 	// 4.2.3).
@@ -88,8 +88,8 @@ var (
 	ErrUnexpectedDialogueDescriptor = errors.New("tcap: set the descriptor on Dialogue.Opaque")
 
 	// ErrUnexpectedDialogueDiagnostic reports an invalid diagnostic on an
-	// outgoing accepted AARE (ITU-T Q.774 (06/97) clause 3.2.1.2).
-	ErrUnexpectedDialogueDiagnostic = errors.New("tcap: unexpected diagnostic for accepted dialogue")
+	// outgoing AARE (ITU-T Q.773 Tables 58–59 and Q.774 §§3.2.1.2, 3.2.3).
+	ErrUnexpectedDialogueDiagnostic = errors.New("tcap: unexpected dialogue diagnostic")
 
 	// ErrInvalidAbortSource reports an outgoing ABRT with an undefined
 	// abort source (ITU-T Q.773 (06/97) Table 60).
@@ -262,6 +262,9 @@ func (e *ParseError) PAbortCause() (PAbortCause, bool) {
 
 // Error describes the failure.
 func (e *ParseError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
 	name := string(e.MessageType)
 	if name == "" {
 		name = "message"
@@ -275,6 +278,9 @@ func (e *ParseError) Error() string {
 
 // Unwrap returns the cause.
 func (e *ParseError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	return e.Err
 }
 
@@ -288,6 +294,9 @@ type FieldError struct {
 
 // Error describes the failure.
 func (e *FieldError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
 	return fmt.Sprintf("tcap: %s: %s", e.Path, causeText(e.Err))
 }
 
@@ -302,6 +311,9 @@ func causeText(err error) string {
 
 // Unwrap returns the cause.
 func (e *FieldError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	return e.Err
 }
 

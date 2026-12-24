@@ -107,7 +107,9 @@ func (*Abort) isMessage() {}
 // PAbortCause is the P-Abort cause of an Abort sent by the transaction
 // sub-layer (ITU-T Q.773 (06/97) Annex A, TCAPMessages, P-AbortCause). Build
 // one with NewPAbortCause and compare one with AsInt64 against these
-// constants.
+// constants. Table 12 assigns causes 0..4. Parse and Marshal preserve the
+// full 0..127 range of Annex A (Q.773 §2, X.680 §19.3). ParseError.PAbortCause
+// returns only assigned causes.
 type PAbortCause = wire.PAbortCause
 
 // The named numbers of PAbortCause.

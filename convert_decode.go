@@ -27,7 +27,7 @@ func decodeMessage(w *wire.TCMessage) (Message, *ParseError) {
 	case wire.TCMessageChoiceAbort:
 		mt, dtid = MessageTypeAbort, TransactionID(w.Abort.Dtid)
 		if r := w.Abort.Reason; r != nil {
-			cause, dp = clonePointer(r.PAbortCause), r.UAbortCause
+			cause, dp = r.PAbortCause, r.UAbortCause
 		}
 	default:
 		return nil, &ParseError{Portion: PortionTransaction, ComponentIndex: -1, Err: ErrUnrecognizedMessageType,
@@ -152,7 +152,7 @@ func decodeComponent(c wire.Component) (Component, error) {
 		out.ReturnError = v
 	case r.Reject != nil:
 		w := r.Reject
-		v := &Reject{Problem: Problem{General: clonePointer(w.Problem.General), Invoke: clonePointer(w.Problem.Invoke), ReturnResult: clonePointer(w.Problem.ReturnResult), ReturnError: clonePointer(w.Problem.ReturnError)}}
+		v := &Reject{Problem: Problem{General: w.Problem.General, Invoke: w.Problem.Invoke, ReturnResult: w.Problem.ReturnResult, ReturnError: w.Problem.ReturnError}}
 		// Q.773 Table 18 permits NULL only for a Reject invoke ID.
 		if w.InvokeId.Present != nil {
 			id, err := decodeComponentID(w.InvokeId.Present)

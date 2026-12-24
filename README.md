@@ -174,6 +174,11 @@ cause := tcap.NewPAbortCause(tcap.PAbortCauseUnrecognizedTransactionID)
 pAbort := &tcap.Abort{DTID: peerTID, PAbortCause: &cause}
 ```
 
+Q.773 §4.2.1.4 Table 12 assigns P-Abort causes 0 through 4.
+`ParseError.PAbortCause` only produces assigned causes. The message codec
+preserves the full 0 through 127 range in Annex A, including unnamed values
+(Q.773 §2 and X.680 §19.3).
+
 P-Abort causes, problem codes, dialogue results and diagnostics, and abort
 sources hold INTEGERs of any width, so they cannot be compared with `==`.
 Compare a received one with `AsInt64` against the constants:
@@ -233,6 +238,11 @@ Unidirectional and keeps its abstract syntax out of the other messages
 carrying another abstract syntax and records the violation, and `Marshal`
 refuses it. Rules that depend on transaction or dialogue state, such as
 whether a Continue or an End may still carry its AARE, are left to the stack.
+
+Components retain their wire order and IDs. Each peer allocates its own
+invoke IDs (Q.774 §3.2.1.1.2), and several result segments can refer to the
+same invocation. The stack and TC-user track outstanding operations, detect
+duplicates and handle late segments (Q.775 §§2.3.1, 2.4.2–2.4.3).
 
 The codec's errors are go-asn1's types and sentinels. To match them with
 `errors.As` or `errors.Is`, import

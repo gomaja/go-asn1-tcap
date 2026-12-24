@@ -81,6 +81,11 @@ func WithDecodeLimits(limits DecodeLimits) ParseOption {
 // error wrapping ErrInvalidParseOption. The returned message and error
 // context do not alias data.
 func Parse(data []byte, opts ...ParseOption) (message Message, returnErr error) {
+	// Strict calls have no reports to stage. The generated decoder
+	// validates its options and detaches the wire values from data.
+	if len(opts) == 0 {
+		return parseMessage(data, ber.DefaultDecodeLimits(), []ber.DecodeOption{ber.WithoutReplayCapture()})
+	}
 	config := parseConfig{}
 	for _, opt := range opts {
 		if opt == nil {
@@ -110,13 +115,20 @@ func Parse(data []byte, opts ...ParseOption) (message Message, returnErr error) 
 	if err := ber.ValidateDecodeOptions(decodeOpts...); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidParseOption, err)
 	}
+	if config.tolerant {
+		// Commit reports only after the receiver rules have also passed.
+		var finish func(bool)
+		decodeOpts, finish = ber.StageDecodeReports(decodeOpts)
+		defer func() { finish(returnErr == nil) }()
+	}
+	return parseMessage(data, limits, decodeOpts)
+}
+
+func parseMessage(data []byte, limits ber.DecodeLimits, decodeOpts []ber.DecodeOption) (Message, error) {
 	if len(data) == 0 {
 		return nil, &ParseError{Portion: PortionTransaction, ComponentIndex: -1, Err: ErrEmptyData,
 			pAbortCause: PAbortCauseBadlyFormattedTransactionPortion, pAbortCauseSet: true}
 	}
-	// Stage reports across codec decoding and the receiver rules.
-	decodeOpts, finish := ber.StageDecodeReports(decodeOpts)
-	defer func() { finish(returnErr == nil) }()
 	var w wire.TCMessage
 	if err := w.UnmarshalBER(data, decodeOpts...); err != nil {
 		// Decode limits are operational failures; Q.774 Table 7 context needs

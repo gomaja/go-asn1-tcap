@@ -31,14 +31,6 @@ func cloneBits(v runtime.BitString) runtime.BitString {
 	return v
 }
 
-func cloneBitsPointer(v *runtime.BitString) *runtime.BitString {
-	if v == nil {
-		return nil
-	}
-	c := cloneBits(*v)
-	return &c
-}
-
 func cloneExternal(v External) External {
 	v.IndirectReference = cloneBigInt(v.IndirectReference)
 	v.DataValueDescriptor = clonePointer(v.DataValueDescriptor)

@@ -69,9 +69,9 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 		// Q.774 Table 3, Note 3 and clauses 3.2.1.2 and 3.2.3: an AARE accepts
 		// the dialogue in a Continue or an End and rejects it permanently in an
 		// Abort; no other result applies.
-		result := r.Result.BigInt()
-		accepted := result.Sign() == 0
-		if !accepted && result.Cmp(bigOne) != 0 || (mt == MessageTypeAbort) == accepted {
+		result, fits := r.Result.AsInt64()
+		accepted := result == AssociateResultAccepted
+		if !fits || !accepted && result != AssociateResultRejectPermanent || (mt == MessageTypeAbort) == accepted {
 			return fieldError("Dialogue.Response.Result", ErrUnexpectedDialogueResult)
 		}
 		if !onlyVersion1(r.ProtocolVersion) {
@@ -93,7 +93,7 @@ func validateDialogue(d *Dialogue, mt MessageType, sender bool) error {
 			}
 		}
 		if sender && !accepted {
-			// ITU-T Q.773 (06/97) Table 59 defines values 0..2 for both
+			// ITU-T Q.773 (06/97) Tables 58–59 define values 0..2 for both
 			// dialogue-service-user and dialogue-service-provider diagnostics.
 			if diag.DialogueServiceUser != nil {
 				if code, ok := diag.DialogueServiceUser.AsInt64(); !ok || code < DialogueServiceUserNull || code > DialogueServiceUserApplicationContextNameNotSupported {
@@ -145,8 +145,16 @@ func onlyVersion1(v *runtime.BitString) bool {
 	if !OffersVersion1(v) {
 		return false
 	}
-	for i := 1; i < v.BitLength && i/8 < len(v.Bytes); i++ {
-		if v.Bytes[i/8]&(0x80>>(i%8)) != 0 {
+	// Ignore trailing zero bits and padding (X.690 §§8.6.2.2, 8.6.2.4).
+	// Leave inconsistent storage lengths to the codec's BIT STRING check.
+	for i, b := range v.Bytes {
+		if i == 0 {
+			b &^= 0x80
+		}
+		if i == v.BitLength/8 {
+			return b>>(8-v.BitLength%8) == 0
+		}
+		if b != 0 {
 			return false
 		}
 	}

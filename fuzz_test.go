@@ -42,24 +42,29 @@ func FuzzParse(f *testing.F) {
 		if msg == nil {
 			t.Fatal("Parse returned neither a message nor an error")
 		}
-		out, err := msg.Marshal()
-		if err != nil {
-			if errors.Is(err, tcap.ErrUnsupportedProtocolVersion) || errors.Is(err, tcap.ErrUnexpectedUserInformation) ||
-				errors.Is(err, tcap.ErrUnexpectedDialogueDiagnostic) || errors.Is(err, tcap.ErrInvalidAbortSource) {
-				return
-			}
-			t.Fatalf("Marshal of a parsed message %x: %v", data, err)
-		}
-		again, err := tcap.Parse(out)
-		if err != nil {
-			t.Fatalf("Parse(Marshal(%x)) = %v; Marshal gave %x", data, err, out)
-		}
-		assertExactMessage(t, msg, again)
-		out2, err := again.Marshal()
-		if err != nil || !bytes.Equal(out, out2) {
-			t.Fatalf("Marshal is not stable: %x then %x, %v", out, out2, err)
-		}
+		checkParsedRoundTrip(t, msg, data)
 	})
+}
+
+func checkParsedRoundTrip(t *testing.T, msg tcap.Message, data []byte) {
+	t.Helper()
+	out, err := msg.Marshal()
+	if err != nil {
+		if errors.Is(err, tcap.ErrUnsupportedProtocolVersion) || errors.Is(err, tcap.ErrUnexpectedUserInformation) ||
+			errors.Is(err, tcap.ErrUnexpectedDialogueDiagnostic) || errors.Is(err, tcap.ErrInvalidAbortSource) {
+			return
+		}
+		t.Fatalf("Marshal of a parsed message %x: %v", data, err)
+	}
+	again, err := tcap.Parse(out)
+	if err != nil {
+		t.Fatalf("Parse(Marshal(%x)) = %v; Marshal gave %x", data, err, out)
+	}
+	assertExactMessage(t, msg, again)
+	out2, err := again.Marshal()
+	if err != nil || !bytes.Equal(out, out2) {
+		t.Fatalf("Marshal is not stable: %x then %x, %v", out, out2, err)
+	}
 }
 
 // FuzzParseError: strict, tolerant and under tight decode limits, every

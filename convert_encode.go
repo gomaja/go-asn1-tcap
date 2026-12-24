@@ -10,8 +10,6 @@ import (
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
 )
 
-var bigOne = big.NewInt(1)
-
 // ITU-T Q.773 (06/97) clause 3.1: build fresh TCMessage alternatives so BER
 // preservation in the codec cannot retain noncanonical transaction encodings.
 func marshalMessage(m Message) ([]byte, error) {
@@ -70,14 +68,15 @@ func marshalMessage(m Message) ([]byte, error) {
 	}
 	var msg wire.TCMessage
 	// Q.773 clause 4.2.1.3 and clause 3.1: leave SIZE checks to the codec,
-	// including present-empty and mandatory component portions.
+	// including present-empty and mandatory component portions. MarshalBER
+	// reads the IDs synchronously and writes them into its own output.
 	switch mt {
 	case MessageTypeBegin:
-		msg = wire.NewTCMessageBegin(wire.Begin{Otid: wire.OrigTransactionID(slices.Clone(otid)), DialoguePortion: d, Components: c})
+		msg = wire.NewTCMessageBegin(wire.Begin{Otid: wire.OrigTransactionID(otid), DialoguePortion: d, Components: c})
 	case MessageTypeContinue:
-		msg = wire.NewTCMessageContinue(wire.Continue{Otid: wire.OrigTransactionID(slices.Clone(otid)), Dtid: wire.DestTransactionID(slices.Clone(dtid)), DialoguePortion: d, Components: c})
+		msg = wire.NewTCMessageContinue(wire.Continue{Otid: wire.OrigTransactionID(otid), Dtid: wire.DestTransactionID(dtid), DialoguePortion: d, Components: c})
 	case MessageTypeEnd:
-		msg = wire.NewTCMessageEnd(wire.End{Dtid: wire.DestTransactionID(slices.Clone(dtid)), DialoguePortion: d, Components: c})
+		msg = wire.NewTCMessageEnd(wire.End{Dtid: wire.DestTransactionID(dtid), DialoguePortion: d, Components: c})
 	case MessageTypeUnidirectional:
 		if c == nil {
 			c = &wire.ComponentPortion{}
@@ -93,7 +92,7 @@ func marshalMessage(m Message) ([]byte, error) {
 			r := wire.NewAbortReasonUAbortCause(*d)
 			reason = &r
 		}
-		msg = wire.NewTCMessageAbort(wire.Abort{Dtid: wire.DestTransactionID(slices.Clone(dtid)), Reason: reason})
+		msg = wire.NewTCMessageAbort(wire.Abort{Dtid: wire.DestTransactionID(dtid), Reason: reason})
 	}
 	out, err := msg.MarshalBER()
 	if err != nil {
@@ -178,8 +177,8 @@ func encodeComponents(cs []Component) (*wire.ComponentPortion, error) {
 	return out, nil
 }
 
-// Q.773 clause 3.1 makes both fields mandatory when result is present; Table
-// 16 note b says why the operation code is needed.
+// Q.773 §3.1, Table 16 note b and X.880 (1994)/Cor.1 (1995) §9.4.1
+// require both fields when the result sequence is present.
 func encodeResult(v *ReturnResult, index int, name string) (wire.ReturnResult, error) {
 	w := wire.ReturnResult{InvokeId: wire.NewInvokeIdPresentInt64(v.InvokeID)}
 	if v.Result != nil {
