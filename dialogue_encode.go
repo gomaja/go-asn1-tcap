@@ -6,6 +6,8 @@ import (
 
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
+	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/ber"
+	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime/tag"
 )
 
 // ITU-T Q.773 (06/97) Tables 30-37 identify the dialogue abstract syntax.
@@ -17,31 +19,28 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if d.DataValueDescriptor != nil {
 			return nil, fieldError("Dialogue.DataValueDescriptor", ErrUnexpectedDialogueDescriptor)
 		}
-		// Q.773 clause 4.2.3 and Q.774 Table 3 require the sender rules
-		// of the structured alternatives for these abstract syntaxes.
-		if d.Opaque.DirectReference != "" {
-			arcs, err := encodeOID(d.Opaque.DirectReference, "Dialogue.Opaque.DirectReference")
-			if err != nil {
-				return nil, err
-			}
-			if arcs == wire.DialogueAsId() || arcs == wire.UniDialogueAsId() {
-				return nil, fieldError("Dialogue.Opaque.DirectReference", ErrUnexpectedDialoguePDU)
-			}
-		}
 		e, err := encodeExternal(*d.Opaque, "Dialogue.Opaque", -1)
 		if err != nil {
 			return nil, err
 		}
-		w, err := wire.NewDialoguePortionExternal(e)
+		// Q.773 §4.2.3 and Q.774 Table 3 require the sender rules
+		// of the structured alternatives for these abstract syntaxes.
+		if e.DirectReference == wire.DialogueAsId() || e.DirectReference == wire.UniDialogueAsId() {
+			return nil, fieldError("Dialogue.Opaque.DirectReference", ErrUnexpectedDialoguePDU)
+		}
+		w, err := encodeOpaque(e)
 		if err != nil {
 			return nil, fieldError("Dialogue.Opaque", err)
 		}
 		return &w, nil
 	}
+	// MarshalBER clears unused bits in its own output buffer, so it
+	// can read the supplied protocol version directly.
 	var portion wire.DialoguePortion
 	switch {
 	case d.Request != nil:
-		v, path := d.Request, "Dialogue.Request"
+		const path = "Dialogue.Request"
+		v := d.Request
 		acn, e := encodeOID(v.ApplicationContextName, path+".ApplicationContextName")
 		if e != nil {
 			return nil, e
@@ -50,13 +49,14 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if e != nil {
 			return nil, e
 		}
-		w := wire.AARQApdu{ProtocolVersion: cloneBitsPointer(v.ProtocolVersion), ApplicationContextName: acn}
+		w := wire.AARQApdu{ProtocolVersion: v.ProtocolVersion, ApplicationContextName: acn}
 		if ui != nil {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
 		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueRequest(w))
 	case d.Response != nil:
-		v, path := d.Response, "Dialogue.Response"
+		const path = "Dialogue.Response"
+		v := d.Response
 		acn, e := encodeOID(v.ApplicationContextName, path+".ApplicationContextName")
 		if e != nil {
 			return nil, e
@@ -65,7 +65,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if e != nil {
 			return nil, e
 		}
-		w := wire.AAREApdu{ProtocolVersion: cloneBitsPointer(v.ProtocolVersion), ApplicationContextName: acn, Result: v.Result}
+		w := wire.AAREApdu{ProtocolVersion: v.ProtocolVersion, ApplicationContextName: acn, Result: v.Result}
 		if ui != nil {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
@@ -76,7 +76,8 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		}
 		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueResponse(w))
 	case d.Abort != nil:
-		v, path := d.Abort, "Dialogue.Abort"
+		const path = "Dialogue.Abort"
+		v := d.Abort
 		ui, e := encodeExternals(v.UserInformation, path+".UserInformation")
 		if e != nil {
 			return nil, e
@@ -87,7 +88,8 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		}
 		portion = wire.NewDialoguePortionDialogue(wire.NewDialoguePDUDialogueAbort(w))
 	case d.Unidirectional != nil:
-		v, path := d.Unidirectional, "Dialogue.Unidirectional"
+		const path = "Dialogue.Unidirectional"
+		v := d.Unidirectional
 		acn, e := encodeOID(v.ApplicationContextName, path+".ApplicationContextName")
 		if e != nil {
 			return nil, e
@@ -96,7 +98,7 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		if e != nil {
 			return nil, e
 		}
-		w := wire.AUDTApdu{ProtocolVersion: cloneBitsPointer(v.ProtocolVersion), ApplicationContextName: acn}
+		w := wire.AUDTApdu{ProtocolVersion: v.ProtocolVersion, ApplicationContextName: acn}
 		if ui != nil {
 			w.UserInformation = &wire.UserInformation{Values: ui}
 		}
@@ -107,6 +109,25 @@ func encodeDialogue(d *Dialogue) (*wire.DialoguePortion, error) {
 		return nil, fieldError("Dialogue.DataValueDescriptor", err)
 	}
 	return &portion, nil
+}
+
+// Q.773 (06/97) Annex A, DialoguePortion ::= [APPLICATION 11] EXPLICIT EXTERNAL.
+// The wire model imports opaque values through its BER decoder. Bound that
+// internal read by the size of the just-encoded value, as for other open
+// types. A caller may have parsed it with higher limits than the defaults.
+func encodeOpaque(e runtime.External) (wire.DialoguePortion, error) {
+	var portion wire.DialoguePortion
+	external, err := ber.EncodeExternal(e)
+	if err != nil {
+		return portion, err
+	}
+	data, err := ber.EncodeExplicitTagWithClass(tag.ClassApplication, 11, external)
+	if err != nil {
+		return portion, err
+	}
+	limits := ber.DecodeLimits{MaxDepth: len(data), MaxElements: len(data), MaxWork: len(data)}
+	err = portion.UnmarshalBER(data, ber.WithDecodeLimits(limits), ber.WithoutReplayCapture())
+	return portion, err
 }
 
 func encodeOID(v OID, path string) (runtime.ObjectIdentifier, error) {

@@ -195,6 +195,6 @@ jobs:
           cache: true
       - name: Fuzz each target briefly
         run: |
-          for target in FuzzParse FuzzParseError FuzzParsePAbortCause FuzzOID; do
+          for target in FuzzParse FuzzParseError FuzzParsePAbortCause FuzzOID FuzzTransactionRoundTrip FuzzDialoguePortion FuzzComponentPortion; do
             go test . -run '^$' -fuzz "^${target}\$" -fuzztime 15s
           done

@@ -1,14 +1,14 @@
 package tcap
 
 import (
-	"slices"
-
 	wire "github.com/gomaja/go-asn1/telecom/ss7/tcap"
 	"github.com/gomaja/go-asn1/telecom/ss7/tcap/runtime"
 )
 
 // ITU-T Q.773 (06/97) clauses 3.2 and 4.2.3 identify known dialogue PDUs.
-// An invalid known syntax never becomes opaque user data.
+// An invalid known syntax never becomes opaque user data. Dialogue and
+// UniDialogue detach the APDU graph. Consume its protocol version and
+// diagnostic fields before discarding the wire model.
 func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error) {
 	if dp == nil {
 		return nil, nil
@@ -20,7 +20,7 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 		if err != nil {
 			return nil, err
 		}
-		v := &AUDT{ProtocolVersion: cloneBitsPointer(w.ProtocolVersion), ApplicationContextName: acn}
+		v := &AUDT{ProtocolVersion: w.ProtocolVersion, ApplicationContextName: acn}
 		if w.UserInformation != nil {
 			ui, err := decodeExternals(w.UserInformation.Values)
 			if err != nil {
@@ -37,7 +37,7 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 			if err != nil {
 				return nil, err
 			}
-			v := &AARQ{ProtocolVersion: cloneBitsPointer(w.ProtocolVersion), ApplicationContextName: acn}
+			v := &AARQ{ProtocolVersion: w.ProtocolVersion, ApplicationContextName: acn}
 			if w.UserInformation != nil {
 				ui, err := decodeExternals(w.UserInformation.Values)
 				if err != nil {
@@ -52,8 +52,8 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 			if err != nil {
 				return nil, err
 			}
-			v := &AARE{ProtocolVersion: cloneBitsPointer(w.ProtocolVersion), ApplicationContextName: acn, Result: w.Result,
-				ResultSourceDiagnostic: ResultSourceDiagnostic{DialogueServiceUser: clonePointer(w.ResultSourceDiagnostic.DialogueServiceUser), DialogueServiceProvider: clonePointer(w.ResultSourceDiagnostic.DialogueServiceProvider)}}
+			v := &AARE{ProtocolVersion: w.ProtocolVersion, ApplicationContextName: acn, Result: w.Result,
+				ResultSourceDiagnostic: ResultSourceDiagnostic{DialogueServiceUser: w.ResultSourceDiagnostic.DialogueServiceUser, DialogueServiceProvider: w.ResultSourceDiagnostic.DialogueServiceProvider}}
 			if w.UserInformation != nil {
 				ui, err := decodeExternals(w.UserInformation.Values)
 				if err != nil {
@@ -107,12 +107,14 @@ func decodeDialogue(dp *wire.DialoguePortion, mt MessageType) (*Dialogue, error)
 	return &d, nil
 }
 
+// Both the detached APDU and External snapshot already own the open
+// value and octet-aligned buffers. Transfer those without a second copy.
 func decodeExternal(e runtime.External) (External, error) {
 	if err := validateDescriptor(e.DataValueDescriptor); err != nil {
 		return External{}, err
 	}
 	v := External{IndirectReference: cloneBigInt(e.IndirectReference), DataValueDescriptor: clonePointer(e.DataValueDescriptor), Encoding: e.Encoding,
-		SingleASN1Type: slices.Clone(e.SingleASN1Type.Bytes), OctetAligned: slices.Clone(e.OctetAligned), Arbitrary: cloneBits(e.Arbitrary)}
+		SingleASN1Type: e.SingleASN1Type.Bytes, OctetAligned: e.OctetAligned, Arbitrary: cloneBits(e.Arbitrary)}
 	if !e.DirectReference.IsZero() {
 		oid, err := decodeOID(e.DirectReference)
 		if err != nil {

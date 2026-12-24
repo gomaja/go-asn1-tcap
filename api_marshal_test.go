@@ -645,6 +645,11 @@ func TestDialogueSenderRestrictions(t *testing.T) {
 		runMarshalCases(t, []marshalCase{{name: "reject out-of-range diagnostic", msg: &tcap.Abort{DTID: tidD, Dialogue: d},
 			is: tcap.ErrUnexpectedDialogueDiagnostic, path: "Dialogue.Response.ResultSourceDiagnostic"}})
 	}
+	// AsInt64 returns 0, the value of accepted, for an INTEGER beyond int64.
+	d := tcap.NewAcceptDialogue(acn3, nil)
+	d.Response.Result = wire.NewAssociateResult(wide)
+	runMarshalCases(t, []marshalCase{{name: "result beyond int64", msg: &tcap.End{DTID: tidD, Dialogue: d},
+		is: tcap.ErrUnexpectedDialogueResult, path: "Dialogue.Response.Result"}})
 	for _, source := range []tcap.ABRTSource{tcap.NewABRTSource(-1), tcap.NewABRTSource(2), wire.NewABRTSource(wide)} {
 		d := &tcap.Dialogue{Abort: &tcap.ABRT{AbortSource: source}}
 		runMarshalCases(t, []marshalCase{{name: "undefined source " + source.BigInt().String(), msg: &tcap.Abort{DTID: tidD, Dialogue: d},
