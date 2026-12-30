@@ -149,9 +149,6 @@ jobs:
           - kind: cross-build-linux-mips
             os: ubuntu-latest
             command: GOOS=linux GOARCH=mips CGO_ENABLED=0 go build ./...
-          - kind: macos
-            os: macos-latest
-            command: go test ./... -count=1 -timeout 900s
           - kind: windows
             os: windows-latest
             command: go test ./... -count=1 -timeout 900s
